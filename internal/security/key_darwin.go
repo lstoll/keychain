@@ -14,6 +14,7 @@ import (
 // public SDK headers; they were determined from SecKeyIsAlgorithmSupported.
 const (
 	OperationSign        cf.Index = 0
+	OperationKeyExchange cf.Index = 4
 	OperationEncapsulate cf.Index = 5
 	OperationDecapsulate cf.Index = 6
 )
@@ -208,6 +209,42 @@ func (k Key) CreateSignature(digest []byte, algorithm SecKeyAlgorithm) ([]byte, 
 			return nil, e
 		}
 		return nil, errors.New("SecKeyCreateSignature returned no data")
+	}
+	defer s.core.Release(cf.TypeRef(ref))
+	if cfErr != 0 {
+		if e := s.framework.ErrorFromCFError(cfErr); e != nil {
+			return nil, e
+		}
+	}
+	return s.core.BytesFromCFData(ref), nil
+}
+
+// KeyExchange performs ECDH between this private key and the peer public key,
+// returning the raw shared secret for kSecKeyAlgorithmECDHKeyExchangeStandard.
+func (k Key) KeyExchange(peer Key, algorithm SecKeyAlgorithm) ([]byte, error) {
+	s, err := k.usable()
+	if err != nil {
+		return nil, err
+	}
+	p, err := peer.usable()
+	if err != nil {
+		return nil, err
+	}
+	// Standard ECDH takes no parameters, but the API requires a dictionary.
+	parameters, err := s.core.MapToCFDictionary(nil)
+	if err != nil {
+		return nil, fmt.Errorf("creating key exchange parameters: %w", err)
+	}
+	defer s.core.Release(cf.TypeRef(parameters))
+	var cfErr cf.ErrorRef
+	ref := s.framework.KeyCopyKeyExchangeResult(s.ref, algorithm, p.ref, parameters, &cfErr)
+	runtime.KeepAlive(s)
+	runtime.KeepAlive(p)
+	if ref == 0 {
+		if e := s.framework.ErrorFromCFError(cfErr); e != nil {
+			return nil, e
+		}
+		return nil, errors.New("SecKeyCopyKeyExchangeResult returned no data")
 	}
 	defer s.core.Release(cf.TypeRef(ref))
 	if cfErr != 0 {

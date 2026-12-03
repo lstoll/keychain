@@ -90,6 +90,14 @@ Encapsulation uses only the public key (`key.Encapsulator()`, a
 `LoadSecureEnclaveDecapsulationKey` restores a key from its
 `DataRepresentation`.
 
+`CreateSecureEnclaveECDHKey` makes a P-256 key-agreement key implementing
+`ecdh.KeyExchanger`, for `hpke.NewDHKEMPrivateKey`. Combined with an ML-KEM-768
+key, both halves of the MLKEM768-P256 hybrid stay in the Secure Enclave:
+
+```go
+priv, err := hpke.NewHybridPrivateKey(kemKey, ecdhKey)
+```
+
 ## Identities
 
 `ListIdentities` and `GetIdentity` find existing certificate/private-key pairs,
