@@ -52,6 +52,7 @@ type Framework struct {
 	AttrKeyType                                  cf.StringRef
 	AttrKeyClass                                 cf.StringRef
 	AttrKeyClassPrivate                          cf.StringRef
+	AttrKeyClassPublic                           cf.StringRef
 	AttrKeyTypeECSECPrimeRandom                  cf.StringRef
 	AttrTokenIDSecureEnclave                     cf.StringRef
 	AttrIsPermanent                              cf.StringRef
@@ -99,6 +100,7 @@ type Framework struct {
 	KeyAlgorithmECDSASignatureDigestX962SHA256 SecKeyAlgorithm
 	KeyAlgorithmECDSASignatureDigestX962SHA384 SecKeyAlgorithm
 	KeyAlgorithmECDSASignatureDigestX962SHA512 SecKeyAlgorithm
+	KeyAlgorithmECDHKeyExchangeStandard        SecKeyAlgorithm
 
 	AttrKeyTypeMLDSA                  cf.StringRef
 	AttrKeySizeMLDSA65                cf.StringRef
@@ -130,6 +132,7 @@ type Framework struct {
 	KeyCopyPublicKey               func(key SecKeyRef) SecKeyRef
 	KeyCopyExternalRepresentation  func(key SecKeyRef, errOut *cf.ErrorRef) cf.DataRef
 	KeyCreateSignature             func(key SecKeyRef, algorithm SecKeyAlgorithm, signedData cf.DataRef, errOut *cf.ErrorRef) cf.DataRef
+	KeyCopyKeyExchangeResult       func(privateKey SecKeyRef, algorithm SecKeyAlgorithm, publicKey SecKeyRef, parameters cf.DictionaryRef, errOut *cf.ErrorRef) cf.DataRef
 	IdentityCopyPrivateKey         func(identity SecIdentityRef, privateKey *SecKeyRef) OSStatus
 	IdentityCopyCertificate        func(identity SecIdentityRef, certificate *SecCertificateRef) OSStatus
 	CertificateCopyData            func(certificate SecCertificateRef) cf.DataRef
@@ -298,6 +301,7 @@ func Get() (*Framework, error) {
 			{"kSecAttrKeyType", &s.AttrKeyType},
 			{"kSecAttrKeyClass", &s.AttrKeyClass},
 			{"kSecAttrKeyClassPrivate", &s.AttrKeyClassPrivate},
+			{"kSecAttrKeyClassPublic", &s.AttrKeyClassPublic},
 			{"kSecAttrKeyTypeECSECPrimeRandom", &s.AttrKeyTypeECSECPrimeRandom},
 			{"kSecAttrTokenIDSecureEnclave", &s.AttrTokenIDSecureEnclave},
 			{"kSecAttrIsPermanent", &s.AttrIsPermanent},
@@ -340,6 +344,12 @@ func Get() (*Framework, error) {
 		}
 		if val, err = constsym(handle, "kSecKeyAlgorithmECDSASignatureDigestX962SHA512"); err == nil {
 			s.KeyAlgorithmECDSASignatureDigestX962SHA512 = SecKeyAlgorithm(val)
+		} else {
+			frameworkErr = err
+			return
+		}
+		if val, err = constsym(handle, "kSecKeyAlgorithmECDHKeyExchangeStandard"); err == nil {
+			s.KeyAlgorithmECDHKeyExchangeStandard = SecKeyAlgorithm(val)
 		} else {
 			frameworkErr = err
 			return
@@ -415,6 +425,10 @@ func Get() (*Framework, error) {
 			return
 		}
 		if s.KeyCreateSignature, err = registerFunc[func(key SecKeyRef, algorithm SecKeyAlgorithm, signedData cf.DataRef, errOut *cf.ErrorRef) cf.DataRef](handle, "SecKeyCreateSignature"); err != nil {
+			frameworkErr = err
+			return
+		}
+		if s.KeyCopyKeyExchangeResult, err = registerFunc[func(privateKey SecKeyRef, algorithm SecKeyAlgorithm, publicKey SecKeyRef, parameters cf.DictionaryRef, errOut *cf.ErrorRef) cf.DataRef](handle, "SecKeyCopyKeyExchangeResult"); err != nil {
 			frameworkErr = err
 			return
 		}

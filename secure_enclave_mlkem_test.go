@@ -134,16 +134,5 @@ func verifyEnclaveMLKEM(t *testing.T, key *SecureEnclaveDecapsulationKey) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	message := []byte("hello from the Secure Enclave")
-	sealed, err := hpke.Seal(private.PublicKey(), hpke.HKDFSHA256(), hpke.AES256GCM(), []byte("info"), message)
-	if err != nil {
-		t.Fatal(err)
-	}
-	opened, err := hpke.Open(private, hpke.HKDFSHA256(), hpke.AES256GCM(), []byte("info"), sealed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(opened, message) {
-		t.Fatal("HPKE plaintext mismatch")
-	}
+	hpkeRoundTrip(t, private)
 }
