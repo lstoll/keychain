@@ -74,6 +74,22 @@ was created on. It can not be used on any other hardware. This is useful for
 DPoP signing keys, where the blob can be cached alongside the respective
 access/refresh token.
 
+ML-KEM-768 and ML-KEM-1024 decapsulation keys are also supported on macOS Tahoe
+(26) and later. They implement `crypto.Decapsulator`, so they work with
+`crypto/hpke`:
+
+```go
+key, err := keychain.CreateSecureEnclaveDecapsulationKey(keychain.SecureEnclaveKEMKeyOptions{})
+// Handle err.
+priv, err := hpke.NewMLKEMPrivateKey(key)
+// Handle err. Senders encrypt to priv.PublicKey(); hpke.Open decapsulates in the Secure Enclave.
+```
+
+Encapsulation uses only the public key (`key.Encapsulator()`, a
+`crypto/mlkem` key), so it does not need the Secure Enclave.
+`LoadSecureEnclaveDecapsulationKey` restores a key from its
+`DataRepresentation`.
+
 ## Identities
 
 `ListIdentities` and `GetIdentity` find existing certificate/private-key pairs,
