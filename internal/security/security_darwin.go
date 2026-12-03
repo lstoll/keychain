@@ -107,6 +107,12 @@ type Framework struct {
 	KeySignatureParameterContext      cf.StringRef
 	KeyCreateMLDSASignature           MLDSASignatureFunc
 
+	AttrKeyTypeMLKEM         cf.StringRef
+	AttrKeySizeMLKEM768      cf.StringRef
+	AttrKeySizeMLKEM1024     cf.StringRef
+	KeyAlgorithmKEMMLKEM     SecKeyAlgorithm
+	KeyCreateDecapsulatedKey DecapsulateFunc
+
 	KeyCreateRandomKey      func(parameters cf.DictionaryRef, errOut *cf.ErrorRef) SecKeyRef
 	KeyCreateWithData       func(data cf.DataRef, parameters cf.DictionaryRef, errOut *cf.ErrorRef) SecKeyRef
 	KeyIsAlgorithmSupported func(key SecKeyRef, operation cf.Index, algorithm SecKeyAlgorithm) bool
@@ -472,6 +478,17 @@ func Get() (*Framework, error) {
 			},
 		)
 
+		loadOptionalMLKEMSymbols(
+			s,
+			func(name string) (uintptr, error) { return constsym(handle, name) },
+			func() (uintptr, error) { return purego.Dlsym(handle, "SecKeyCreateDecapsulatedKey") },
+			func(symbol uintptr) (DecapsulateFunc, error) {
+				var fn DecapsulateFunc
+				purego.RegisterFunc(&fn, symbol)
+				return fn, nil
+			},
+		)
+
 		framework = s
 	})
 
@@ -538,4 +555,53 @@ func (f *Framework) SupportsMLDSA(parameterSet int) bool {
 // parameter for ML-DSA message signatures.
 func (f *Framework) SupportsMLDSAContext() bool {
 	return f != nil && f.KeySignatureParameterContext != 0 && f.KeyCreateMLDSASignature != nil
+}
+
+// DecapsulateFunc is SecKeyCreateDecapsulatedKey. It is exported by
+// Security.framework but absent from the public SDK headers.
+type DecapsulateFunc func(key SecKeyRef, algorithm SecKeyAlgorithm, ciphertext cf.DataRef, errOut *cf.ErrorRef) cf.DataRef
+
+// loadOptionalMLKEMSymbols deliberately ignores missing symbols so older OS
+// releases retain all their non-ML-KEM functionality.
+func loadOptionalMLKEMSymbols(
+	s *Framework,
+	lookupConstant func(name string) (uintptr, error),
+	lookupFunction func() (uintptr, error),
+	registerFunction func(symbol uintptr) (DecapsulateFunc, error),
+) {
+	constants := []struct {
+		name string
+		dest *cf.TypeRef
+	}{
+		{"kSecAttrKeyTypeMLKEM", (*cf.TypeRef)(&s.AttrKeyTypeMLKEM)},
+		{"kSecAttrKeySizeMLKEM768", (*cf.TypeRef)(&s.AttrKeySizeMLKEM768)},
+		{"kSecAttrKeySizeMLKEM1024", (*cf.TypeRef)(&s.AttrKeySizeMLKEM1024)},
+		{"kSecKeyAlgorithmKEMMLKEM", (*cf.TypeRef)(&s.KeyAlgorithmKEMMLKEM)},
+	}
+	for _, item := range constants {
+		if value, err := lookupConstant(item.name); err == nil {
+			*item.dest = cf.TypeRef(value)
+		}
+	}
+	if symbol, err := lookupFunction(); err == nil {
+		if fn, err := registerFunction(symbol); err == nil {
+			s.KeyCreateDecapsulatedKey = fn
+		}
+	}
+}
+
+// SupportsMLKEM reports whether the requested parameter set has all required
+// Security.framework symbols available on the current operating system.
+func (f *Framework) SupportsMLKEM(parameterSet int) bool {
+	if f == nil || f.AttrKeyTypeMLKEM == 0 || f.KeyAlgorithmKEMMLKEM == 0 || f.KeyCreateDecapsulatedKey == nil {
+		return false
+	}
+	switch parameterSet {
+	case 768:
+		return f.AttrKeySizeMLKEM768 != 0
+	case 1024:
+		return f.AttrKeySizeMLKEM1024 != 0
+	default:
+		return false
+	}
 }

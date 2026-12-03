@@ -204,6 +204,8 @@ func newSecureEnclaveKey(cf *corefoundation.Framework, sec *security.Framework, 
 			return nil, fmt.Errorf("%w: ML-DSA parameter set %d", ErrUnsupportedAlgorithm, size)
 		}
 		pub, err = parseMLDSAPublicKey(algorithm, pubData)
+	case info.isMLKEM(cf, sec):
+		return nil, fmt.Errorf("%w: ML-KEM key; use LoadSecureEnclaveDecapsulationKey", ErrUnsupportedAlgorithm)
 	default:
 		return nil, fmt.Errorf("%w: native key type %q", ErrUnsupportedAlgorithm, keyType)
 	}
@@ -403,6 +405,11 @@ type secureEnclaveKeyInfo struct {
 	pub     []byte // public key external representation
 	keyType string
 	size    int // 0 when absent or unparseable
+}
+
+func (i secureEnclaveKeyInfo) isMLKEM(cf *corefoundation.Framework, sec *security.Framework) bool {
+	// kSecAttrKeyTypeMLKEM is an optional private symbol, absent on older OSes.
+	return sec.AttrKeyTypeMLKEM != 0 && i.keyType == cf.CFStringToString(sec.AttrKeyTypeMLKEM)
 }
 
 func inspectSecureEnclaveKey(cf *corefoundation.Framework, sec *security.Framework, nativeKey security.Key) (secureEnclaveKeyInfo, error) {

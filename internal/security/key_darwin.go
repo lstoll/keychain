@@ -10,7 +10,13 @@ import (
 	cf "lds.li/keychain/internal/corefoundation"
 )
 
-const OperationSign cf.Index = 0
+// SecKeyOperationType values. Encapsulate and decapsulate are not in the
+// public SDK headers; they were determined from SecKeyIsAlgorithmSupported.
+const (
+	OperationSign        cf.Index = 0
+	OperationEncapsulate cf.Index = 5
+	OperationDecapsulate cf.Index = 6
+)
 
 // NativeError describes a Security.framework OSStatus or CFError.
 type NativeError struct {
@@ -212,6 +218,39 @@ func (k Key) CreateSignature(digest []byte, algorithm SecKeyAlgorithm) ([]byte, 
 	return s.core.BytesFromCFData(ref), nil
 }
 
+// Decapsulate recovers an ML-KEM shared key from ciphertext.
+func (k Key) Decapsulate(ciphertext []byte) ([]byte, error) {
+	s, err := k.usable()
+	if err != nil {
+		return nil, err
+	}
+	f := s.framework
+	if f.KeyAlgorithmKEMMLKEM == 0 || f.KeyCreateDecapsulatedKey == nil {
+		return nil, errors.New("ML-KEM decapsulation is unavailable in Security.framework")
+	}
+	data := s.core.BytesToCFData(ciphertext)
+	if data == 0 {
+		return nil, errors.New("creating ML-KEM ciphertext data failed")
+	}
+	defer s.core.Release(cf.TypeRef(data))
+	var cfErr cf.ErrorRef
+	ref := f.KeyCreateDecapsulatedKey(s.ref, f.KeyAlgorithmKEMMLKEM, data, &cfErr)
+	runtime.KeepAlive(s)
+	if ref == 0 {
+		if e := f.ErrorFromCFError(cfErr); e != nil {
+			return nil, e
+		}
+		return nil, errors.New("SecKeyCreateDecapsulatedKey returned no data")
+	}
+	defer s.core.Release(cf.TypeRef(ref))
+	if cfErr != 0 {
+		if e := f.ErrorFromCFError(cfErr); e != nil {
+			return nil, e
+		}
+	}
+	return s.core.BytesFromCFData(ref), nil
+}
+
 // CreateMLDSASignature creates a message-form ML-DSA signature. A nonempty
 // context requires the optional Security.framework context-signing API.
 func (k Key) CreateMLDSASignature(message, context []byte) ([]byte, error) {
@@ -284,7 +323,13 @@ func (k Key) CreateMLDSASignature(message, context []byte) ([]byte, error) {
 	return s.core.BytesFromCFData(signature), nil
 }
 
+// IsAlgorithmSupported reports whether the key can sign with algorithm.
 func (k Key) IsAlgorithmSupported(algorithm SecKeyAlgorithm) bool {
+	return k.IsOperationSupported(OperationSign, algorithm)
+}
+
+// IsOperationSupported reports whether the key supports operation with algorithm.
+func (k Key) IsOperationSupported(operation cf.Index, algorithm SecKeyAlgorithm) bool {
 	if algorithm == 0 {
 		return false
 	}
@@ -295,7 +340,7 @@ func (k Key) IsAlgorithmSupported(algorithm SecKeyAlgorithm) bool {
 	if s.framework.KeyIsAlgorithmSupported == nil {
 		return false
 	}
-	supported := s.framework.KeyIsAlgorithmSupported(s.ref, OperationSign, algorithm)
+	supported := s.framework.KeyIsAlgorithmSupported(s.ref, operation, algorithm)
 	runtime.KeepAlive(s)
 	return supported
 }
