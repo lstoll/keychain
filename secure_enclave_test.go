@@ -195,6 +195,7 @@ func TestSecureEnclaveFallback(t *testing.T) {
 	}{
 		{"unavailable", SecureEnclaveKeyOptions{Algorithm: SecureEnclaveMLDSA65, AllowFallback: true}, ErrUnsupportedAlgorithm, []SecureEnclaveAlgorithm{SecureEnclaveMLDSA65, SecureEnclaveP256}},
 		{"P-384 unavailable", SecureEnclaveKeyOptions{Algorithm: SecureEnclaveP384, AllowFallback: true}, ErrUnsupportedAlgorithm, []SecureEnclaveAlgorithm{SecureEnclaveP384, SecureEnclaveP256}},
+		{"Ed25519 unavailable", SecureEnclaveKeyOptions{Algorithm: SecureEnclaveEd25519, AllowFallback: true}, ErrUnsupportedAlgorithm, []SecureEnclaveAlgorithm{SecureEnclaveEd25519, SecureEnclaveP256}},
 		{"strict", SecureEnclaveKeyOptions{Algorithm: SecureEnclaveMLDSA65}, ErrUnsupportedAlgorithm, []SecureEnclaveAlgorithm{SecureEnclaveMLDSA65}},
 		{"authentication failure", SecureEnclaveKeyOptions{Algorithm: SecureEnclaveMLDSA65, AllowFallback: true}, &Error{code: ErrorCodeAuthFailed}, []SecureEnclaveAlgorithm{SecureEnclaveMLDSA65}},
 		{"invalid parameters", SecureEnclaveKeyOptions{Algorithm: SecureEnclaveMLDSA65, AllowFallback: true}, &Error{code: ErrorCodeParam}, []SecureEnclaveAlgorithm{SecureEnclaveMLDSA65}},
@@ -278,6 +279,7 @@ func TestSecureEnclaveAlgorithmString(t *testing.T) {
 		SecureEnclaveMLDSA65:       "ML-DSA-65",
 		SecureEnclaveMLDSA87:       "ML-DSA-87",
 		SecureEnclaveP384:          "P-384",
+		SecureEnclaveEd25519:       "Ed25519",
 		SecureEnclaveAlgorithm(42): "SecureEnclaveAlgorithm(42)",
 		SecureEnclaveAlgorithm(-1): "SecureEnclaveAlgorithm(-1)",
 	} {

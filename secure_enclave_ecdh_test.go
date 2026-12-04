@@ -30,7 +30,7 @@ func TestSecureEnclaveECDHKeyValidation(t *testing.T) {
 	if _, err := LoadSecureEnclaveECDHKey(nil, SecureEnclaveLoadOptions{}); err == nil {
 		t.Fatal("accepted empty representation")
 	}
-	for _, curve := range []ecdh.Curve{ecdh.X25519(), ecdh.P521()} {
+	for _, curve := range []ecdh.Curve{ecdh.P521()} {
 		if _, err := CreateSecureEnclaveECDHKey(SecureEnclaveECDHKeyOptions{Curve: curve}); err == nil {
 			t.Fatalf("accepted curve %v", curve)
 		}
