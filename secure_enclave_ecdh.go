@@ -24,6 +24,12 @@ import (
 // hpke.NewHybridPrivateKey for MLKEM768-P256, MLKEM1024-P384 or
 // MLKEM768-X25519 (X-Wing).
 //
+// P-256 and X25519 keys are deprecated for use on their own: 256-bit
+// elliptic curves may be significantly weaker than expected (see the NSA
+// advisory of December 2026). They remain appropriate as the classical half
+// of an ML-KEM hybrid, whose security rests on ML-KEM. For plain ECDH, use
+// P-384 as an interim choice, and move to ML-KEM.
+//
 // Keep key-agreement and signing keys separate: the underlying native key
 // can do both, and LoadSecureEnclaveKey will accept a key-agreement
 // blob, but using one key for both purposes is not recommended.
@@ -40,10 +46,11 @@ var _ ecdh.KeyExchanger = (*SecureEnclaveECDHKey)(nil)
 
 // SecureEnclaveECDHKeyOptions configures a new key-agreement key.
 type SecureEnclaveECDHKeyOptions struct {
-	// Curve is ecdh.P256 (the default when nil), ecdh.P384 or ecdh.X25519.
-	// P-384 and X25519 are not documented for the Secure Enclave but are
-	// supported by current hardware; where they are not, creation fails with
-	// ErrUnsupportedAlgorithm.
+	// Curve is required: ecdh.P384, ecdh.P256 or ecdh.X25519. P-256 and
+	// X25519 are deprecated except as the classical half of an ML-KEM hybrid;
+	// see [SecureEnclaveECDHKey]. P-384 and X25519 are not documented for the
+	// Secure Enclave but are supported by current hardware; where they are
+	// not, creation fails with ErrUnsupportedAlgorithm.
 	Curve ecdh.Curve
 	// AccessControl has the same defaults and constraints as
 	// SecureEnclaveKeyOptions.AccessControl. Any presence requirement applies
@@ -68,7 +75,9 @@ func CreateSecureEnclaveECDHKey(options SecureEnclaveECDHKeyOptions) (*SecureEnc
 	keyType := sec.AttrKeyTypeECSECPrimeRandom
 	var bits int64
 	switch options.Curve {
-	case nil, ecdh.P256():
+	case nil:
+		return nil, fmt.Errorf("no Secure Enclave ECDH curve chosen: set SecureEnclaveECDHKeyOptions.Curve")
+	case ecdh.P256():
 		bits = 256
 	case ecdh.P384():
 		bits = 384

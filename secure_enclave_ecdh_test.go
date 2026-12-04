@@ -7,7 +7,6 @@ import (
 	"crypto/ecdh"
 	"crypto/hpke"
 	"crypto/rand"
-	"errors"
 	"runtime"
 	"testing"
 )
@@ -30,6 +29,10 @@ func TestSecureEnclaveECDHKeyValidation(t *testing.T) {
 	if _, err := LoadSecureEnclaveECDHKey(nil, SecureEnclaveLoadOptions{}); err == nil {
 		t.Fatal("accepted empty representation")
 	}
+	// There is no default curve.
+	if _, err := CreateSecureEnclaveECDHKey(SecureEnclaveECDHKeyOptions{}); err == nil {
+		t.Fatal("accepted unset curve")
+	}
 	for _, curve := range []ecdh.Curve{ecdh.P521()} {
 		if _, err := CreateSecureEnclaveECDHKey(SecureEnclaveECDHKeyOptions{Curve: curve}); err == nil {
 			t.Fatalf("accepted curve %v", curve)
@@ -43,9 +46,7 @@ func TestSecureEnclaveECDHP384(t *testing.T) {
 		Curve:         ecdh.P384(),
 		AccessControl: &AccessControl{Protection: AccessibleAfterFirstUnlockThisDeviceOnly},
 	})
-	if errors.Is(err, ErrUnsupportedAlgorithm) {
-		t.Skipf("P-384 unavailable: %v", err)
-	}
+	requireSecureEnclaveAlgorithm(t, err, "P-384")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,9 +75,7 @@ func TestSecureEnclaveECDHP384(t *testing.T) {
 		Algorithm:     SecureEnclaveMLKEM1024,
 		AccessControl: &AccessControl{Protection: AccessibleAfterFirstUnlockThisDeviceOnly},
 	})
-	if errors.Is(err, ErrUnsupportedAlgorithm) {
-		t.Skipf("ML-KEM unavailable: %v", err)
-	}
+	requireSecureEnclaveAlgorithm(t, err, "ML-KEM")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,6 +92,7 @@ func TestSecureEnclaveECDHP384(t *testing.T) {
 func TestSecureEnclaveECDH(t *testing.T) {
 	requireSecureEnclave(t)
 	key, err := CreateSecureEnclaveECDHKey(SecureEnclaveECDHKeyOptions{
+		Curve:         ecdh.P256(),
 		AccessControl: &AccessControl{Protection: AccessibleAfterFirstUnlockThisDeviceOnly},
 	})
 	if err != nil {
@@ -133,10 +133,8 @@ func TestSecureEnclaveECDH(t *testing.T) {
 	verifyEnclaveECDH(t, &copied)
 
 	// The ECDH loader rejects ML-KEM keys.
-	kem, err := CreateSecureEnclaveDecapsulationKey(SecureEnclaveKEMKeyOptions{})
-	if errors.Is(err, ErrUnsupportedAlgorithm) {
-		return
-	}
+	kem, err := CreateSecureEnclaveDecapsulationKey(SecureEnclaveKEMKeyOptions{Algorithm: SecureEnclaveMLKEM768})
+	requireSecureEnclaveAlgorithm(t, err, "ML-KEM")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,15 +176,15 @@ func verifyEnclaveECDH(t *testing.T, key *SecureEnclaveECDHKey) {
 func TestSecureEnclaveHybridHPKE(t *testing.T) {
 	requireSecureEnclave(t)
 	kem, err := CreateSecureEnclaveDecapsulationKey(SecureEnclaveKEMKeyOptions{
+		Algorithm:     SecureEnclaveMLKEM768,
 		AccessControl: &AccessControl{Protection: AccessibleAfterFirstUnlockThisDeviceOnly},
 	})
-	if errors.Is(err, ErrUnsupportedAlgorithm) {
-		t.Skipf("ML-KEM unavailable: %v", err)
-	}
+	requireSecureEnclaveAlgorithm(t, err, "ML-KEM")
 	if err != nil {
 		t.Fatal(err)
 	}
 	dh, err := CreateSecureEnclaveECDHKey(SecureEnclaveECDHKeyOptions{
+		Curve:         ecdh.P256(),
 		AccessControl: &AccessControl{Protection: AccessibleAfterFirstUnlockThisDeviceOnly},
 	})
 	if err != nil {

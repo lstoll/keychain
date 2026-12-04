@@ -11,7 +11,8 @@ import (
 )
 
 // SecKeyOperationType values. Encapsulate and decapsulate are not in the
-// public SDK headers; they were determined from SecKeyIsAlgorithmSupported.
+// public SDK headers; they are kSecKeyOperationTypeEncapsulate and
+// kSecKeyOperationTypeDecapsulate in Apple's private SecKeyPriv.h.
 const (
 	OperationSign        cf.Index = 0
 	OperationKeyExchange cf.Index = 4

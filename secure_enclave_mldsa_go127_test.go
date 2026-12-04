@@ -5,7 +5,6 @@ package keychain
 import (
 	"crypto"
 	"crypto/mldsa"
-	"errors"
 	"runtime"
 	"strings"
 	"testing"
@@ -33,9 +32,7 @@ func TestSecureEnclaveMLDSAStdlib(t *testing.T) {
 	for _, algorithm := range []SecureEnclaveAlgorithm{SecureEnclaveMLDSA65, SecureEnclaveMLDSA87} {
 		t.Run(map[SecureEnclaveAlgorithm]string{SecureEnclaveMLDSA65: "65", SecureEnclaveMLDSA87: "87"}[algorithm], func(t *testing.T) {
 			key, err := CreateSecureEnclaveKey(SecureEnclaveKeyOptions{Algorithm: algorithm, AccessControl: &AccessControl{Protection: AccessibleAfterFirstUnlockThisDeviceOnly}})
-			if errors.Is(err, ErrUnsupportedAlgorithm) {
-				t.Skipf("ML-DSA unavailable: %v", err)
-			}
+			requireSecureEnclaveAlgorithm(t, err, "ML-DSA")
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -13,13 +13,16 @@ import (
 	"lds.li/keychain/internal/security"
 )
 
-// SecureEnclaveKEMAlgorithm selects a hardware-backed key encapsulation mechanism.
+// SecureEnclaveKEMAlgorithm selects a hardware-backed key encapsulation
+// mechanism. The zero value is not an algorithm: callers must choose one
+// explicitly.
 type SecureEnclaveKEMAlgorithm int
 
 const (
-	// SecureEnclaveMLKEM768 is ML-KEM-768. It is the default.
-	SecureEnclaveMLKEM768 SecureEnclaveKEMAlgorithm = iota
-	// SecureEnclaveMLKEM1024 is ML-KEM-1024.
+	// SecureEnclaveMLKEM768 is ML-KEM-768.
+	SecureEnclaveMLKEM768 SecureEnclaveKEMAlgorithm = iota + 1
+	// SecureEnclaveMLKEM1024 is ML-KEM-1024, the parameter set CNSA 2.0
+	// requires.
 	SecureEnclaveMLKEM1024
 )
 
@@ -66,7 +69,7 @@ var _ crypto.Decapsulator = (*SecureEnclaveDecapsulationKey)(nil)
 
 // SecureEnclaveKEMKeyOptions configures a new decapsulation key.
 type SecureEnclaveKEMKeyOptions struct {
-	// Algorithm defaults to ML-KEM-768.
+	// Algorithm is required; there is no default.
 	Algorithm SecureEnclaveKEMAlgorithm
 	// AccessControl has the same defaults and constraints as
 	// SecureEnclaveKeyOptions.AccessControl. Any presence requirement applies
@@ -83,6 +86,8 @@ type SecureEnclaveKEMKeyOptions struct {
 func CreateSecureEnclaveDecapsulationKey(options SecureEnclaveKEMKeyOptions) (*SecureEnclaveDecapsulationKey, error) {
 	switch options.Algorithm {
 	case SecureEnclaveMLKEM768, SecureEnclaveMLKEM1024:
+	case 0:
+		return nil, fmt.Errorf("no Secure Enclave KEM algorithm chosen: set SecureEnclaveKEMKeyOptions.Algorithm")
 	default:
 		return nil, fmt.Errorf("unknown Secure Enclave KEM algorithm %v", options.Algorithm)
 	}
@@ -190,7 +195,8 @@ func (k *SecureEnclaveDecapsulationKey) DataRepresentation() []byte {
 	return bytes.Clone(k.data)
 }
 
-// Algorithm reports the key's ML-KEM parameter set.
+// Algorithm reports the key's ML-KEM parameter set. A nil key returns the
+// zero value, which is not an algorithm.
 func (k *SecureEnclaveDecapsulationKey) Algorithm() SecureEnclaveKEMAlgorithm {
 	if k == nil {
 		return 0

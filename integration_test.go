@@ -3,9 +3,11 @@
 package keychain
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -41,7 +43,7 @@ func requireSecureEnclave(t *testing.T) {
 	t.Helper()
 	requireIntegration(t)
 	seProbeOnce.Do(func() {
-		_, seProbeErr = CreateSecureEnclaveKey(SecureEnclaveKeyOptions{})
+		_, seProbeErr = CreateSecureEnclaveKey(SecureEnclaveKeyOptions{Algorithm: SecureEnclaveP256})
 	})
 	if seProbeErr == nil {
 		return
@@ -50,6 +52,39 @@ func requireSecureEnclave(t *testing.T) {
 		t.Fatalf("Secure Enclave expected but unavailable: %v", seProbeErr)
 	}
 	t.Skipf("Secure Enclave unavailable: %v", seProbeErr)
+}
+
+// requireSecureEnclaveAlgorithm handles an ErrUnsupportedAlgorithm from
+// creating a key with an optional or undocumented algorithm (ML-DSA, ML-KEM,
+// P-384, Ed25519, X25519). It skips where the algorithm may legitimately be
+// missing, but fails where it has been verified to work, so an OS update that
+// drops one is caught rather than silently skipped. Other errors are left for
+// the caller.
+func requireSecureEnclaveAlgorithm(t *testing.T, err error, name string) {
+	t.Helper()
+	if !errors.Is(err, ErrUnsupportedAlgorithm) {
+		return
+	}
+	if secureEnclaveAlgorithmsExpected() {
+		t.Fatalf("%s expected on this Mac but unavailable (set KEYCHAIN_SE_FEATURES_OPTIONAL=1 to skip): %v", name, err)
+	}
+	t.Skipf("%s unavailable: %v", name, err)
+}
+
+// secureEnclaveAlgorithmsExpected reports whether every optional algorithm
+// should be present: Apple silicon outside a VM, on macOS 27 or later, where
+// they have all been verified.
+func secureEnclaveAlgorithmsExpected() bool {
+	if os.Getenv("KEYCHAIN_SE_FEATURES_OPTIONAL") == "1" || !secureEnclaveExpected() {
+		return false
+	}
+	out, err := exec.Command("sysctl", "-n", "kern.osproductversion").Output()
+	if err != nil {
+		return false
+	}
+	major, _, _ := strings.Cut(strings.TrimSpace(string(out)), ".")
+	n, err := strconv.Atoi(major)
+	return err == nil && n >= 27
 }
 
 func secureEnclaveExpected() bool {
