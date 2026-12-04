@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"runtime"
+	"strconv"
 
 	"lds.li/keychain/internal/corefoundation"
 	"lds.li/keychain/internal/security"
@@ -130,21 +131,6 @@ func createSecureEnclaveKey(options SecureEnclaveKeyOptions) (*SecureEnclaveKey,
 	if err != nil {
 		return nil, err
 	}
-	defer runtime.KeepAlive(options.AuthContext)
-	ac := secureEnclaveAccessControl(options.AccessControl)
-	access, err := createAccessControl(sec, ac)
-	if err != nil {
-		return nil, fmt.Errorf("creating Secure Enclave access control: %w", err)
-	}
-	defer cf.Release(corefoundation.TypeRef(access))
-	private, err := cf.MapToCFDictionary(map[corefoundation.TypeRef]corefoundation.TypeRef{
-		corefoundation.TypeRef(sec.AttrIsPermanent):   corefoundation.TypeRef(cf.BooleanFalse),
-		corefoundation.TypeRef(sec.AttrAccessControl): corefoundation.TypeRef(access),
-	})
-	if err != nil {
-		return nil, err
-	}
-	defer cf.Release(corefoundation.TypeRef(private))
 	var keyType corefoundation.StringRef
 	var sizeRef corefoundation.TypeRef
 	switch options.Algorithm {
@@ -169,27 +155,12 @@ func createSecureEnclaveKey(options SecureEnclaveKeyOptions) (*SecureEnclaveKey,
 			sizeRef = corefoundation.TypeRef(sec.AttrKeySizeMLDSA87)
 		}
 	}
-	parameters := map[corefoundation.TypeRef]corefoundation.TypeRef{
-		corefoundation.TypeRef(sec.AttrKeyType):       corefoundation.TypeRef(keyType),
-		corefoundation.TypeRef(sec.AttrKeySizeInBits): sizeRef,
-		corefoundation.TypeRef(sec.AttrTokenID):       corefoundation.TypeRef(sec.AttrTokenIDSecureEnclave),
-		corefoundation.TypeRef(sec.PrivateKeyAttrs):   corefoundation.TypeRef(private),
-	}
-	if err := secureEnclaveAuthContext(parameters, sec, options.AuthContext); err != nil {
-		return nil, err
-	}
-	attrs, err := cf.MapToCFDictionary(parameters)
+	key, err := createSecureEnclaveNativeKey(cf, sec, keyType, sizeRef, options.AccessControl, options.AuthContext)
 	if err != nil {
-		return nil, err
-	}
-	defer cf.Release(corefoundation.TypeRef(attrs))
-	key, err := sec.CreateRandomKey(attrs)
-	if err != nil {
-		var nativeError *security.NativeError
-		if options.Algorithm != SecureEnclaveP256 && errors.As(err, &nativeError) && nativeError.Domain == "NSOSStatusErrorDomain" && nativeError.Code == int64(security.ErrSecUnimplemented) {
+		if options.Algorithm != SecureEnclaveP256 && isUnimplemented(err) {
 			return nil, fmt.Errorf("%w: %w", ErrUnsupportedAlgorithm, normalizeNativeError(err))
 		}
-		return nil, fmt.Errorf("creating Secure Enclave key: %w", normalizeNativeError(err))
+		return nil, secureEnclaveCreateError(err)
 	}
 	if options.Algorithm != SecureEnclaveP256 && !key.IsAlgorithmSupported(sec.KeyAlgorithmMLDSASignatureMessage) {
 		return nil, fmt.Errorf("%w: key does not support ML-DSA message signing", ErrUnsupportedAlgorithm)
@@ -203,73 +174,19 @@ func createSecureEnclaveKey(options SecureEnclaveKeyOptions) (*SecureEnclaveKey,
 // as needed, or provide one to reuse authentication. The original
 // access rules remain in effect.
 func LoadSecureEnclaveKey(data []byte, options SecureEnclaveLoadOptions) (*SecureEnclaveKey, error) {
-	defer runtime.KeepAlive(options.AuthContext)
-	if len(data) == 0 {
-		return nil, fmt.Errorf("empty Secure Enclave key representation")
-	}
-	cf, err := corefoundation.Get()
+	cf, sec, key, err := loadSecureEnclaveNativeKey(data, options)
 	if err != nil {
 		return nil, err
-	}
-	sec, err := security.Get()
-	if err != nil {
-		return nil, err
-	}
-	oid := cf.StringToCFString("toid")
-	defer cf.Release(corefoundation.TypeRef(oid))
-	blob := cf.BytesToCFData(data)
-	if blob == 0 {
-		return nil, fmt.Errorf("creating key representation data")
-	}
-	defer cf.Release(corefoundation.TypeRef(blob))
-	parameters := map[corefoundation.TypeRef]corefoundation.TypeRef{
-		corefoundation.TypeRef(sec.AttrTokenID): corefoundation.TypeRef(sec.AttrTokenIDSecureEnclave),
-		corefoundation.TypeRef(oid):             corefoundation.TypeRef(blob),
-	}
-	if err := secureEnclaveAuthContext(parameters, sec, options.AuthContext); err != nil {
-		return nil, err
-	}
-	attrs, err := cf.MapToCFDictionary(parameters)
-	if err != nil {
-		return nil, err
-	}
-	defer cf.Release(corefoundation.TypeRef(attrs))
-	// The token path uses the object ID, not the keyData argument.
-	key, err := sec.CreateKeyWithData(0, attrs)
-	if err != nil {
-		return nil, fmt.Errorf("loading Secure Enclave key: %w", normalizeNativeError(err))
 	}
 	return newSecureEnclaveKey(cf, sec, key)
 }
 
 func newSecureEnclaveKey(cf *corefoundation.Framework, sec *security.Framework, nativeKey security.Key) (*SecureEnclaveKey, error) {
-	attrs, err := nativeKey.CopyAttributes()
+	info, err := inspectSecureEnclaveKey(cf, sec, nativeKey)
 	if err != nil {
-		return nil, normalizeNativeError(err)
+		return nil, err
 	}
-	defer cf.Release(corefoundation.TypeRef(attrs))
-	token, ok := cf.GetDictionaryString(attrs, sec.AttrTokenID)
-	if !ok || token != cf.CFStringToString(sec.AttrTokenIDSecureEnclave) {
-		return nil, fmt.Errorf("key is not a Secure Enclave key")
-	}
-	oid := cf.StringToCFString("toid")
-	defer cf.Release(corefoundation.TypeRef(oid))
-	data, ok := cf.GetDictionaryData(attrs, oid)
-	if !ok || len(data) == 0 {
-		return nil, fmt.Errorf("no opaque representation for Secure Enclave key")
-	}
-	publicKey, err := nativeKey.CopyPublicKey()
-	if err != nil {
-		return nil, normalizeNativeError(err)
-	}
-	pubData, err := publicKey.ExternalRepresentation()
-	if err != nil {
-		return nil, normalizeNativeError(err)
-	}
-	keyType, ok := cf.GetDictionaryString(attrs, sec.AttrKeyType)
-	if !ok {
-		return nil, fmt.Errorf("no key type for Secure Enclave key")
-	}
+	keyType, pubData, data := info.keyType, info.pub, info.data
 	var pub crypto.PublicKey
 	var algorithm SecureEnclaveAlgorithm
 	// kSecAttrKeyTypeMLDSA is an optional private symbol, absent on older OSes.
@@ -278,23 +195,7 @@ func newSecureEnclaveKey(cf *corefoundation.Framework, sec *security.Framework, 
 	case keyType == cf.CFStringToString(sec.AttrKeyTypeECSECPrimeRandom):
 		pub, err = ecdsa.ParseUncompressedPublicKey(elliptic.P256(), pubData)
 	case isMLDSA:
-		size, ok := cf.GetDictionaryInt(attrs, sec.AttrKeySizeInBits)
-		if !ok {
-			if text, found := cf.GetDictionaryString(attrs, sec.AttrKeySizeInBits); found {
-				switch text {
-				case "65":
-					size = 65
-					ok = true
-				case "87":
-					size = 87
-					ok = true
-				}
-			}
-		}
-		if !ok {
-			return nil, fmt.Errorf("no parameter set for Secure Enclave ML-DSA key")
-		}
-		switch size {
+		switch size := info.size; size {
 		case 65:
 			algorithm = SecureEnclaveMLDSA65
 		case 87:
@@ -408,6 +309,138 @@ func (k *SecureEnclaveKey) Algorithm() SecureEnclaveAlgorithm {
 		return 0
 	}
 	return k.algorithm
+}
+
+// createSecureEnclaveNativeKey generates an ephemeral (non-keychain) Secure
+// Enclave key. Errors are returned unwrapped for algorithm-specific mapping.
+func createSecureEnclaveNativeKey(cf *corefoundation.Framework, sec *security.Framework, keyType corefoundation.StringRef, size corefoundation.TypeRef, requested *AccessControl, authContext *AuthContext) (security.Key, error) {
+	defer runtime.KeepAlive(authContext)
+	access, err := createAccessControl(sec, secureEnclaveAccessControl(requested))
+	if err != nil {
+		return security.Key{}, fmt.Errorf("creating Secure Enclave access control: %w", err)
+	}
+	defer cf.Release(corefoundation.TypeRef(access))
+	private, err := cf.MapToCFDictionary(map[corefoundation.TypeRef]corefoundation.TypeRef{
+		corefoundation.TypeRef(sec.AttrIsPermanent):   corefoundation.TypeRef(cf.BooleanFalse),
+		corefoundation.TypeRef(sec.AttrAccessControl): corefoundation.TypeRef(access),
+	})
+	if err != nil {
+		return security.Key{}, err
+	}
+	defer cf.Release(corefoundation.TypeRef(private))
+	parameters := map[corefoundation.TypeRef]corefoundation.TypeRef{
+		corefoundation.TypeRef(sec.AttrKeyType):       corefoundation.TypeRef(keyType),
+		corefoundation.TypeRef(sec.AttrKeySizeInBits): size,
+		corefoundation.TypeRef(sec.AttrTokenID):       corefoundation.TypeRef(sec.AttrTokenIDSecureEnclave),
+		corefoundation.TypeRef(sec.PrivateKeyAttrs):   corefoundation.TypeRef(private),
+	}
+	if err := secureEnclaveAuthContext(parameters, sec, authContext); err != nil {
+		return security.Key{}, err
+	}
+	attrs, err := cf.MapToCFDictionary(parameters)
+	if err != nil {
+		return security.Key{}, err
+	}
+	defer cf.Release(corefoundation.TypeRef(attrs))
+	return sec.CreateRandomKey(attrs)
+}
+
+// isUnimplemented reports whether a native error means the algorithm is not
+// implemented by the OS or Secure Enclave.
+func isUnimplemented(err error) bool {
+	var nativeError *security.NativeError
+	return errors.As(err, &nativeError) && nativeError.Domain == "NSOSStatusErrorDomain" && nativeError.Code == int64(security.ErrSecUnimplemented)
+}
+
+func secureEnclaveCreateError(err error) error {
+	return fmt.Errorf("creating Secure Enclave key: %w", normalizeNativeError(err))
+}
+
+func loadSecureEnclaveNativeKey(data []byte, options SecureEnclaveLoadOptions) (*corefoundation.Framework, *security.Framework, security.Key, error) {
+	defer runtime.KeepAlive(options.AuthContext)
+	if len(data) == 0 {
+		return nil, nil, security.Key{}, fmt.Errorf("empty Secure Enclave key representation")
+	}
+	cf, err := corefoundation.Get()
+	if err != nil {
+		return nil, nil, security.Key{}, err
+	}
+	sec, err := security.Get()
+	if err != nil {
+		return nil, nil, security.Key{}, err
+	}
+	oid := cf.StringToCFString("toid")
+	defer cf.Release(corefoundation.TypeRef(oid))
+	blob := cf.BytesToCFData(data)
+	if blob == 0 {
+		return nil, nil, security.Key{}, fmt.Errorf("creating key representation data")
+	}
+	defer cf.Release(corefoundation.TypeRef(blob))
+	parameters := map[corefoundation.TypeRef]corefoundation.TypeRef{
+		corefoundation.TypeRef(sec.AttrTokenID): corefoundation.TypeRef(sec.AttrTokenIDSecureEnclave),
+		corefoundation.TypeRef(oid):             corefoundation.TypeRef(blob),
+	}
+	if err := secureEnclaveAuthContext(parameters, sec, options.AuthContext); err != nil {
+		return nil, nil, security.Key{}, err
+	}
+	attrs, err := cf.MapToCFDictionary(parameters)
+	if err != nil {
+		return nil, nil, security.Key{}, err
+	}
+	defer cf.Release(corefoundation.TypeRef(attrs))
+	// The token path uses the object ID, not the keyData argument.
+	key, err := sec.CreateKeyWithData(0, attrs)
+	if err != nil {
+		return nil, nil, security.Key{}, fmt.Errorf("loading Secure Enclave key: %w", normalizeNativeError(err))
+	}
+	return cf, sec, key, nil
+}
+
+// secureEnclaveKeyInfo is what every Secure Enclave key type needs from the
+// native key's attributes.
+type secureEnclaveKeyInfo struct {
+	data    []byte // opaque toid blob
+	pub     []byte // public key external representation
+	keyType string
+	size    int // 0 when absent or unparseable
+}
+
+func inspectSecureEnclaveKey(cf *corefoundation.Framework, sec *security.Framework, nativeKey security.Key) (secureEnclaveKeyInfo, error) {
+	attrs, err := nativeKey.CopyAttributes()
+	if err != nil {
+		return secureEnclaveKeyInfo{}, normalizeNativeError(err)
+	}
+	defer cf.Release(corefoundation.TypeRef(attrs))
+	token, ok := cf.GetDictionaryString(attrs, sec.AttrTokenID)
+	if !ok || token != cf.CFStringToString(sec.AttrTokenIDSecureEnclave) {
+		return secureEnclaveKeyInfo{}, fmt.Errorf("key is not a Secure Enclave key")
+	}
+	oid := cf.StringToCFString("toid")
+	defer cf.Release(corefoundation.TypeRef(oid))
+	data, ok := cf.GetDictionaryData(attrs, oid)
+	if !ok || len(data) == 0 {
+		return secureEnclaveKeyInfo{}, fmt.Errorf("no opaque representation for Secure Enclave key")
+	}
+	publicKey, err := nativeKey.CopyPublicKey()
+	if err != nil {
+		return secureEnclaveKeyInfo{}, normalizeNativeError(err)
+	}
+	pub, err := publicKey.ExternalRepresentation()
+	if err != nil {
+		return secureEnclaveKeyInfo{}, normalizeNativeError(err)
+	}
+	keyType, ok := cf.GetDictionaryString(attrs, sec.AttrKeyType)
+	if !ok {
+		return secureEnclaveKeyInfo{}, fmt.Errorf("no key type for Secure Enclave key")
+	}
+	// Post-quantum key sizes are parameter-set names and may be CFStrings.
+	size, ok := cf.GetDictionaryInt(attrs, sec.AttrKeySizeInBits)
+	if !ok {
+		if text, found := cf.GetDictionaryString(attrs, sec.AttrKeySizeInBits); found {
+			size, _ = strconv.Atoi(text)
+		}
+	}
+	return secureEnclaveKeyInfo{data: data, pub: pub, keyType: keyType, size: size}, nil
 }
 
 func secureEnclaveAuthContext(parameters map[corefoundation.TypeRef]corefoundation.TypeRef, sec *security.Framework, context *AuthContext) error {
