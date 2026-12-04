@@ -31,9 +31,7 @@ func TestSecureEnclaveEd25519(t *testing.T) {
 		Algorithm:     SecureEnclaveEd25519,
 		AccessControl: &AccessControl{Protection: AccessibleAfterFirstUnlockThisDeviceOnly},
 	})
-	if errors.Is(err, ErrUnsupportedAlgorithm) {
-		t.Skipf("Ed25519 unavailable: %v", err)
-	}
+	requireSecureEnclaveAlgorithm(t, err, "Ed25519")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,9 +93,7 @@ func TestSecureEnclaveX25519(t *testing.T) {
 		Curve:         ecdh.X25519(),
 		AccessControl: &AccessControl{Protection: AccessibleAfterFirstUnlockThisDeviceOnly},
 	})
-	if errors.Is(err, ErrUnsupportedAlgorithm) {
-		t.Skipf("X25519 unavailable: %v", err)
-	}
+	requireSecureEnclaveAlgorithm(t, err, "X25519")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,11 +129,10 @@ func TestSecureEnclaveX25519(t *testing.T) {
 
 	// MLKEM768-X25519 (X-Wing) with both halves in hardware.
 	kem, err := CreateSecureEnclaveDecapsulationKey(SecureEnclaveKEMKeyOptions{
+		Algorithm:     SecureEnclaveMLKEM768,
 		AccessControl: &AccessControl{Protection: AccessibleAfterFirstUnlockThisDeviceOnly},
 	})
-	if errors.Is(err, ErrUnsupportedAlgorithm) {
-		t.Skipf("ML-KEM unavailable: %v", err)
-	}
+	requireSecureEnclaveAlgorithm(t, err, "ML-KEM")
 	if err != nil {
 		t.Fatal(err)
 	}

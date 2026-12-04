@@ -9,12 +9,10 @@ import (
 	"crypto/elliptic"
 	"crypto/sha256"
 	"crypto/sha512"
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"testing"
 
 	"lds.li/keychain/internal/corefoundation"
@@ -71,17 +69,17 @@ func TestSecureEnclaveE2E(t *testing.T) {
 		verifySecureEnclaveSignatures(t, key)
 		return
 	}
-	key, err := CreateSecureEnclaveKey(SecureEnclaveKeyOptions{})
+	key, err := CreateSecureEnclaveKey(SecureEnclaveKeyOptions{Algorithm: SecureEnclaveP256})
 	if err != nil {
 		t.Fatal(err)
 	}
-	background, err := CreateSecureEnclaveKey(SecureEnclaveKeyOptions{AccessControl: &AccessControl{Protection: AccessibleAfterFirstUnlockThisDeviceOnly}})
+	background, err := CreateSecureEnclaveKey(SecureEnclaveKeyOptions{Algorithm: SecureEnclaveP256, AccessControl: &AccessControl{Protection: AccessibleAfterFirstUnlockThisDeviceOnly}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	verifySecureEnclaveSignatures(t, background)
 	// Provision and reload a presence-protected key without prompting for a signature.
-	presence, err := CreateSecureEnclaveKey(SecureEnclaveKeyOptions{AccessControl: &AccessControl{Protection: AccessibleWhenUnlockedThisDeviceOnly, Flags: AccessControlUserPresence}})
+	presence, err := CreateSecureEnclaveKey(SecureEnclaveKeyOptions{Algorithm: SecureEnclaveP256, AccessControl: &AccessControl{Protection: AccessibleWhenUnlockedThisDeviceOnly, Flags: AccessControlUserPresence}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,58 +184,31 @@ func TestSecureEnclaveAccessRules(t *testing.T) {
 	}
 }
 
-func TestSecureEnclaveFallback(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		options SecureEnclaveKeyOptions
-		failure error
-		want    []SecureEnclaveAlgorithm
-	}{
-		{"unavailable", SecureEnclaveKeyOptions{Algorithm: SecureEnclaveMLDSA65, AllowFallback: true}, ErrUnsupportedAlgorithm, []SecureEnclaveAlgorithm{SecureEnclaveMLDSA65, SecureEnclaveP256}},
-		{"P-384 unavailable", SecureEnclaveKeyOptions{Algorithm: SecureEnclaveP384, AllowFallback: true}, ErrUnsupportedAlgorithm, []SecureEnclaveAlgorithm{SecureEnclaveP384, SecureEnclaveP256}},
-		{"Ed25519 unavailable", SecureEnclaveKeyOptions{Algorithm: SecureEnclaveEd25519, AllowFallback: true}, ErrUnsupportedAlgorithm, []SecureEnclaveAlgorithm{SecureEnclaveEd25519, SecureEnclaveP256}},
-		{"strict", SecureEnclaveKeyOptions{Algorithm: SecureEnclaveMLDSA65}, ErrUnsupportedAlgorithm, []SecureEnclaveAlgorithm{SecureEnclaveMLDSA65}},
-		{"authentication failure", SecureEnclaveKeyOptions{Algorithm: SecureEnclaveMLDSA65, AllowFallback: true}, &Error{code: ErrorCodeAuthFailed}, []SecureEnclaveAlgorithm{SecureEnclaveMLDSA65}},
-		{"invalid parameters", SecureEnclaveKeyOptions{Algorithm: SecureEnclaveMLDSA65, AllowFallback: true}, &Error{code: ErrorCodeParam}, []SecureEnclaveAlgorithm{SecureEnclaveMLDSA65}},
-		{"missing entitlement", SecureEnclaveKeyOptions{Algorithm: SecureEnclaveMLDSA65, AllowFallback: true}, &Error{code: ErrorCodeMissingEntitlement}, []SecureEnclaveAlgorithm{SecureEnclaveMLDSA65}},
-		{"locked session", SecureEnclaveKeyOptions{Algorithm: SecureEnclaveMLDSA65, AllowFallback: true}, &Error{code: ErrorCodeInteractionNotAllowed}, []SecureEnclaveAlgorithm{SecureEnclaveMLDSA65}},
-		{"cancellation", SecureEnclaveKeyOptions{Algorithm: SecureEnclaveMLDSA65, AllowFallback: true}, &Error{code: ErrorCodeUserCanceled}, []SecureEnclaveAlgorithm{SecureEnclaveMLDSA65}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var calls []SecureEnclaveAlgorithm
-			key, err := createSecureEnclaveWithFallback(tc.options, func(algorithm SecureEnclaveAlgorithm) (*SecureEnclaveKey, error) {
-				calls = append(calls, algorithm)
-				if algorithm != SecureEnclaveP256 {
-					return nil, tc.failure
-				}
-				return &SecureEnclaveKey{algorithm: algorithm}, nil
-			})
-			if !slices.Equal(calls, tc.want) {
-				t.Fatalf("calls = %v, want %v", calls, tc.want)
-			}
-			if len(tc.want) == 2 {
-				if err != nil || key.Algorithm() != SecureEnclaveP256 {
-					t.Fatalf("fallback: %v %v", key, err)
-				}
-			} else if !errors.Is(err, tc.failure) {
-				t.Fatalf("lost original failure: %v", err)
-			}
-		})
+func TestSecureEnclaveAlgorithmRequired(t *testing.T) {
+	for _, algorithm := range []SecureEnclaveAlgorithm{0, SecureEnclaveAlgorithm(999), SecureEnclaveAlgorithm(-1)} {
+		if err := validateSecureEnclaveAlgorithm(algorithm); err == nil {
+			t.Errorf("accepted algorithm %v", algorithm)
+		}
+		if _, err := CreateSecureEnclaveKey(SecureEnclaveKeyOptions{Algorithm: algorithm}); err == nil {
+			t.Errorf("created key with algorithm %v", algorithm)
+		}
 	}
-	if _, err := CreateSecureEnclaveKey(SecureEnclaveKeyOptions{Algorithm: SecureEnclaveAlgorithm(999), AllowFallback: true}); err == nil {
-		t.Fatal("accepted unknown algorithm")
+	for _, algorithm := range []SecureEnclaveAlgorithm{SecureEnclaveP256, SecureEnclaveP384, SecureEnclaveEd25519, SecureEnclaveMLDSA65, SecureEnclaveMLDSA87} {
+		if err := validateSecureEnclaveAlgorithm(algorithm); err != nil {
+			t.Errorf("rejected %v: %v", algorithm, err)
+		}
 	}
 }
 
 // Always exercise the required P-256 path independently of optional ML-DSA.
 func TestSecureEnclaveP256Stdlib(t *testing.T) {
 	requireSecureEnclave(t)
-	key, err := CreateSecureEnclaveKey(SecureEnclaveKeyOptions{AccessControl: &AccessControl{Protection: AccessibleAfterFirstUnlockThisDeviceOnly}})
+	key, err := CreateSecureEnclaveKey(SecureEnclaveKeyOptions{Algorithm: SecureEnclaveP256, AccessControl: &AccessControl{Protection: AccessibleAfterFirstUnlockThisDeviceOnly}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if key.Algorithm() != SecureEnclaveP256 {
-		t.Fatal("default changed from P-256")
+		t.Fatalf("algorithm %v", key.Algorithm())
 	}
 	verifySecureEnclaveSignatures(t, key)
 	loaded, err := LoadSecureEnclaveKey(key.DataRepresentation(), SecureEnclaveLoadOptions{})
@@ -250,9 +221,7 @@ func TestSecureEnclaveP256Stdlib(t *testing.T) {
 func TestSecureEnclaveP384Stdlib(t *testing.T) {
 	requireSecureEnclave(t)
 	key, err := CreateSecureEnclaveKey(SecureEnclaveKeyOptions{Algorithm: SecureEnclaveP384, AccessControl: &AccessControl{Protection: AccessibleAfterFirstUnlockThisDeviceOnly}})
-	if errors.Is(err, ErrUnsupportedAlgorithm) {
-		t.Skipf("P-384 unavailable: %v", err)
-	}
+	requireSecureEnclaveAlgorithm(t, err, "P-384")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,6 +249,7 @@ func TestSecureEnclaveAlgorithmString(t *testing.T) {
 		SecureEnclaveMLDSA87:       "ML-DSA-87",
 		SecureEnclaveP384:          "P-384",
 		SecureEnclaveEd25519:       "Ed25519",
+		SecureEnclaveAlgorithm(0):  "SecureEnclaveAlgorithm(0)",
 		SecureEnclaveAlgorithm(42): "SecureEnclaveAlgorithm(42)",
 		SecureEnclaveAlgorithm(-1): "SecureEnclaveAlgorithm(-1)",
 	} {
@@ -287,7 +257,7 @@ func TestSecureEnclaveAlgorithmString(t *testing.T) {
 			t.Errorf("%d: got %q, want %q", int(algorithm), got, want)
 		}
 	}
-	if (*SecureEnclaveKey)(nil).Algorithm() != SecureEnclaveP256 {
+	if (*SecureEnclaveKey)(nil).Algorithm() != 0 {
 		t.Error("nil key algorithm")
 	}
 }
@@ -296,7 +266,7 @@ func TestSecureEnclaveAlgorithmString(t *testing.T) {
 func TestSecureEnclaveTokenOIDPersistence(t *testing.T) {
 	requireSecureEnclave(t)
 	const hint = "the private kSecAttrTokenOID (\"toid\") persistence attribute may have changed in this macOS release"
-	key, err := CreateSecureEnclaveKey(SecureEnclaveKeyOptions{})
+	key, err := CreateSecureEnclaveKey(SecureEnclaveKeyOptions{Algorithm: SecureEnclaveP256})
 	if err != nil {
 		t.Fatal(err)
 	}

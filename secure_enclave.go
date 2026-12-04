@@ -18,12 +18,18 @@ import (
 	"lds.li/keychain/internal/security"
 )
 
-// SecureEnclaveAlgorithm selects a hardware-backed signing algorithm.
+// SecureEnclaveAlgorithm selects a hardware-backed signing algorithm. The zero
+// value is not an algorithm: callers must choose one explicitly.
 type SecureEnclaveAlgorithm int
 
 const (
-	// SecureEnclaveP256 is ECDSA over NIST P-256. It is the default.
-	SecureEnclaveP256 SecureEnclaveAlgorithm = iota
+	// SecureEnclaveP256 is ECDSA over NIST P-256.
+	//
+	// Deprecated: 256-bit elliptic curves may be significantly weaker than
+	// expected; see the NSA advisory of December 2026. Use
+	// SecureEnclaveMLDSA65 or SecureEnclaveMLDSA87, or SecureEnclaveP384 as an
+	// interim choice. P-256 remains for hardware without the alternatives.
+	SecureEnclaveP256 SecureEnclaveAlgorithm = iota + 1
 	// SecureEnclaveMLDSA65 is ML-DSA-65. It requires Go 1.27 and OS support.
 	SecureEnclaveMLDSA65
 	// SecureEnclaveMLDSA87 is ML-DSA-87. It requires Go 1.27 and OS support.
@@ -33,6 +39,11 @@ const (
 	SecureEnclaveP384
 	// SecureEnclaveEd25519 is pure Ed25519 (RFC 8032). Like P-384 it is not
 	// documented for the Secure Enclave, but current hardware supports it.
+	//
+	// Deprecated: 256-bit elliptic curves, including Curve25519, may be
+	// significantly weaker than expected; see the NSA advisory of December
+	// 2026. Use SecureEnclaveMLDSA65 or SecureEnclaveMLDSA87, or
+	// SecureEnclaveP384 as an interim choice.
 	SecureEnclaveEd25519
 )
 
@@ -73,13 +84,11 @@ type SecureEnclaveKey struct {
 // SecureEnclaveKeyOptions configures a new key's access rules.
 // Security.framework validates flag combinations and platform availability.
 type SecureEnclaveKeyOptions struct {
-	// Algorithm defaults to P-256. ML-DSA requires the Go 1.27 stdlib bridge and
-	// runtime support in Security.framework and the Secure Enclave. P-384 and
-	// Ed25519 require Secure Enclave support.
+	// Algorithm is required; there is no default. Prefer ML-DSA, which
+	// requires the Go 1.27 stdlib bridge and runtime support in
+	// Security.framework and the Secure Enclave, or P-384 as an interim
+	// choice. P-384 and Ed25519 require Secure Enclave support.
 	Algorithm SecureEnclaveAlgorithm
-	// AllowFallback permits P-256 when the requested algorithm is unavailable. Check the returned key's Algorithm before choosing
-	// message/digest signing.
-	AllowFallback bool
 	// AccessControl defaults (when nil) to WhenUnlockedThisDeviceOnly with no
 	// presence requirement. If provided, a zero Protection also defaults to
 	// WhenUnlockedThisDeviceOnly. PrivateKeyUsage is always added automatically.
@@ -99,27 +108,34 @@ type SecureEnclaveLoadOptions struct {
 var _ crypto.Signer = (*SecureEnclaveKey)(nil)
 
 // CreateSecureEnclaveKey generates a key without creating a keychain item.
-// With zero options, the key can be used while the device is unlocked without
-// a user-presence prompt. Save DataRepresentation to load the key in another process.
-// Secure Enclave hardware and a logged-in user session are required.
+// options.Algorithm is required. With no access control, the key can be used
+// while the device is unlocked without a user-presence prompt. Save
+// DataRepresentation to load the key in another process. Secure Enclave
+// hardware and a logged-in user session are required.
+//
+// There is no automatic fallback. When an algorithm is unavailable the error
+// wraps [ErrUnsupportedAlgorithm], so callers can choose another explicitly:
+//
+//	key, err := CreateSecureEnclaveKey(SecureEnclaveKeyOptions{Algorithm: SecureEnclaveMLDSA65})
+//	if errors.Is(err, ErrUnsupportedAlgorithm) {
+//		key, err = CreateSecureEnclaveKey(SecureEnclaveKeyOptions{Algorithm: SecureEnclaveP384})
+//	}
 func CreateSecureEnclaveKey(options SecureEnclaveKeyOptions) (*SecureEnclaveKey, error) {
-	return createSecureEnclaveWithFallback(options, func(algorithm SecureEnclaveAlgorithm) (*SecureEnclaveKey, error) {
-		options.Algorithm = algorithm
-		return createSecureEnclaveKey(options)
-	})
+	if err := validateSecureEnclaveAlgorithm(options.Algorithm); err != nil {
+		return nil, err
+	}
+	return createSecureEnclaveKey(options)
 }
 
-func createSecureEnclaveWithFallback(options SecureEnclaveKeyOptions, create func(SecureEnclaveAlgorithm) (*SecureEnclaveKey, error)) (*SecureEnclaveKey, error) {
-	switch options.Algorithm {
+func validateSecureEnclaveAlgorithm(algorithm SecureEnclaveAlgorithm) error {
+	switch algorithm {
 	case SecureEnclaveP256, SecureEnclaveP384, SecureEnclaveEd25519, SecureEnclaveMLDSA65, SecureEnclaveMLDSA87:
+		return nil
+	case 0:
+		return fmt.Errorf("no Secure Enclave algorithm chosen: set SecureEnclaveKeyOptions.Algorithm")
 	default:
-		return nil, fmt.Errorf("unknown Secure Enclave algorithm %v", options.Algorithm)
+		return fmt.Errorf("unknown Secure Enclave algorithm %v", algorithm)
 	}
-	key, err := create(options.Algorithm)
-	if err != nil && options.AllowFallback && options.Algorithm != SecureEnclaveP256 && errors.Is(err, ErrUnsupportedAlgorithm) {
-		return create(SecureEnclaveP256)
-	}
-	return key, err
 }
 
 func secureEnclaveAccessControl(requested *AccessControl) AccessControl {
@@ -225,6 +241,7 @@ func newSecureEnclaveKey(cf *corefoundation.Framework, sec *security.Framework, 
 		if err != nil {
 			return nil, err
 		}
+		algorithm = SecureEnclaveP256
 		if curve == elliptic.P384() {
 			algorithm = SecureEnclaveP384
 		}
@@ -366,8 +383,7 @@ func (k *SecureEnclaveKey) Sign(_ io.Reader, digest []byte, opts crypto.SignerOp
 	return signature, nil
 }
 
-// Algorithm reports the algorithm actually provisioned, including any fallback.
-// A nil key returns the zero value, which is SecureEnclaveP256.
+// Algorithm reports the key's algorithm. A nil key returns the zero value, which is not an algorithm.
 func (k *SecureEnclaveKey) Algorithm() SecureEnclaveAlgorithm {
 	if k == nil {
 		return 0

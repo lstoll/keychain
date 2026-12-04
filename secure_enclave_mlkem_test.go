@@ -6,14 +6,13 @@ import (
 	"bytes"
 	"crypto/hpke"
 	"crypto/mlkem"
-	"errors"
 	"runtime"
 	"testing"
 )
 
 func TestSecureEnclaveDecapsulationKeyValidation(t *testing.T) {
 	var zero *SecureEnclaveDecapsulationKey
-	if zero.Encapsulator() != nil || zero.DataRepresentation() != nil || zero.Algorithm() != SecureEnclaveMLKEM768 {
+	if zero.Encapsulator() != nil || zero.DataRepresentation() != nil || zero.Algorithm() != 0 {
 		t.Fatal("nil key returned values")
 	}
 	if _, err := zero.Decapsulate(make([]byte, mlkem.CiphertextSize768)); err == nil {
@@ -22,8 +21,10 @@ func TestSecureEnclaveDecapsulationKeyValidation(t *testing.T) {
 	if _, err := new(SecureEnclaveDecapsulationKey).Decapsulate(make([]byte, mlkem.CiphertextSize768)); err == nil {
 		t.Fatal("zero key decapsulated")
 	}
-	if _, err := CreateSecureEnclaveDecapsulationKey(SecureEnclaveKEMKeyOptions{Algorithm: 99}); err == nil {
-		t.Fatal("accepted unknown algorithm")
+	for _, algorithm := range []SecureEnclaveKEMAlgorithm{0, 99} {
+		if _, err := CreateSecureEnclaveDecapsulationKey(SecureEnclaveKEMKeyOptions{Algorithm: algorithm}); err == nil {
+			t.Fatalf("accepted algorithm %v", algorithm)
+		}
 	}
 	if _, err := LoadSecureEnclaveDecapsulationKey(nil, SecureEnclaveLoadOptions{}); err == nil {
 		t.Fatal("accepted empty representation")
@@ -47,9 +48,7 @@ func TestSecureEnclaveMLKEM(t *testing.T) {
 				Algorithm:     algorithm,
 				AccessControl: &AccessControl{Protection: AccessibleAfterFirstUnlockThisDeviceOnly},
 			})
-			if errors.Is(err, ErrUnsupportedAlgorithm) {
-				t.Skipf("ML-KEM unavailable: %v", err)
-			}
+			requireSecureEnclaveAlgorithm(t, err, "ML-KEM")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -109,7 +108,7 @@ func TestSecureEnclaveMLKEM(t *testing.T) {
 			}
 		})
 	}
-	signer, err := CreateSecureEnclaveKey(SecureEnclaveKeyOptions{})
+	signer, err := CreateSecureEnclaveKey(SecureEnclaveKeyOptions{Algorithm: SecureEnclaveP256})
 	if err != nil {
 		t.Fatal(err)
 	}
