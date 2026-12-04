@@ -115,6 +115,10 @@ type Framework struct {
 	KeyAlgorithmKEMMLKEM     SecKeyAlgorithm
 	KeyCreateDecapsulatedKey DecapsulateFunc
 
+	AttrKeyTypeEd25519                                cf.StringRef
+	AttrKeyTypeX25519                                 cf.StringRef
+	KeyAlgorithmEdDSASignatureMessageCurve25519SHA512 SecKeyAlgorithm
+
 	KeyCreateRandomKey      func(parameters cf.DictionaryRef, errOut *cf.ErrorRef) SecKeyRef
 	KeyCreateWithData       func(data cf.DataRef, parameters cf.DictionaryRef, errOut *cf.ErrorRef) SecKeyRef
 	KeyIsAlgorithmSupported func(key SecKeyRef, operation cf.Index, algorithm SecKeyAlgorithm) bool
@@ -503,6 +507,8 @@ func Get() (*Framework, error) {
 			},
 		)
 
+		loadOptionalCurve25519Symbols(s, func(name string) (uintptr, error) { return constsym(handle, name) })
+
 		framework = s
 	})
 
@@ -618,4 +624,33 @@ func (f *Framework) SupportsMLKEM(parameterSet int) bool {
 	default:
 		return false
 	}
+}
+
+// loadOptionalCurve25519Symbols loads the private Ed25519 and X25519 key
+// types, ignoring any that are missing.
+func loadOptionalCurve25519Symbols(s *Framework, lookupConstant func(name string) (uintptr, error)) {
+	for _, item := range []struct {
+		name string
+		dest *cf.TypeRef
+	}{
+		{"kSecAttrKeyTypeEd25519", (*cf.TypeRef)(&s.AttrKeyTypeEd25519)},
+		{"kSecAttrKeyTypeX25519", (*cf.TypeRef)(&s.AttrKeyTypeX25519)},
+		{"kSecKeyAlgorithmEdDSASignatureMessageCurve25519SHA512", (*cf.TypeRef)(&s.KeyAlgorithmEdDSASignatureMessageCurve25519SHA512)},
+	} {
+		if value, err := lookupConstant(item.name); err == nil {
+			*item.dest = cf.TypeRef(value)
+		}
+	}
+}
+
+// SupportsEd25519 reports whether the Ed25519 key type and signature
+// algorithm are available on the current operating system.
+func (f *Framework) SupportsEd25519() bool {
+	return f != nil && f.AttrKeyTypeEd25519 != 0 && f.KeyAlgorithmEdDSASignatureMessageCurve25519SHA512 != 0
+}
+
+// SupportsX25519 reports whether the X25519 key type is available on the
+// current operating system.
+func (f *Framework) SupportsX25519() bool {
+	return f != nil && f.AttrKeyTypeX25519 != 0
 }

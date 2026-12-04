@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"crypto/ecdh"
 	"crypto/elliptic"
+	"crypto/subtle"
 	"fmt"
 	"runtime"
 
@@ -13,14 +14,15 @@ import (
 	"lds.li/keychain/internal/security"
 )
 
-// SecureEnclaveECDHKey is a device-bound P-256 or P-384 key-agreement key. The private
+// SecureEnclaveECDHKey is a device-bound P-256, P-384 or X25519 key-agreement key. The private
 // key never leaves the Secure Enclave. Like [SecureEnclaveKey], it is not stored
 // in a keychain and is persisted with DataRepresentation, which relies on the
 // private kSecAttrTokenOID attribute. The zero value is not usable.
 //
 // It implements [ecdh.KeyExchanger], so it can be used with crypto/hpke via
 // hpke.NewDHKEMPrivateKey, or with a [SecureEnclaveDecapsulationKey] in
-// hpke.NewHybridPrivateKey for MLKEM768-P256 or MLKEM1024-P384.
+// hpke.NewHybridPrivateKey for MLKEM768-P256, MLKEM1024-P384 or
+// MLKEM768-X25519 (X-Wing).
 //
 // Keep key-agreement and signing keys separate: the underlying native key
 // can do both, and LoadSecureEnclaveKey will accept a key-agreement
@@ -38,9 +40,10 @@ var _ ecdh.KeyExchanger = (*SecureEnclaveECDHKey)(nil)
 
 // SecureEnclaveECDHKeyOptions configures a new key-agreement key.
 type SecureEnclaveECDHKeyOptions struct {
-	// Curve is ecdh.P256 (the default when nil) or ecdh.P384. P-384 is not
-	// documented for the Secure Enclave but is accepted by current hardware;
-	// where it is not, creation fails with ErrUnsupportedAlgorithm.
+	// Curve is ecdh.P256 (the default when nil), ecdh.P384 or ecdh.X25519.
+	// P-384 and X25519 are not documented for the Secure Enclave but are
+	// supported by current hardware; where they are not, creation fails with
+	// ErrUnsupportedAlgorithm.
 	Curve ecdh.Curve
 	// AccessControl has the same defaults and constraints as
 	// SecureEnclaveKeyOptions.AccessControl. Any presence requirement applies
@@ -50,7 +53,7 @@ type SecureEnclaveECDHKeyOptions struct {
 	AuthContext *AuthContext
 }
 
-// CreateSecureEnclaveECDHKey generates a P-256 or P-384 key in the Secure Enclave
+// CreateSecureEnclaveECDHKey generates a key-agreement key in the Secure Enclave
 // without creating a keychain item. Save DataRepresentation to load the key in
 // another process.
 func CreateSecureEnclaveECDHKey(options SecureEnclaveECDHKeyOptions) (*SecureEnclaveECDHKey, error) {
@@ -62,31 +65,44 @@ func CreateSecureEnclaveECDHKey(options SecureEnclaveECDHKeyOptions) (*SecureEnc
 	if err != nil {
 		return nil, err
 	}
+	keyType := sec.AttrKeyTypeECSECPrimeRandom
 	var bits int64
 	switch options.Curve {
 	case nil, ecdh.P256():
 		bits = 256
 	case ecdh.P384():
 		bits = 384
+	case ecdh.X25519():
+		if !sec.SupportsX25519() {
+			return nil, fmt.Errorf("%w: X25519 requires OS support", ErrUnsupportedAlgorithm)
+		}
+		keyType = sec.AttrKeyTypeX25519
 	default:
 		return nil, fmt.Errorf("unsupported Secure Enclave ECDH curve %v", options.Curve)
 	}
-	size := corefoundation.TypeRef(cf.NumberFromInt(bits))
-	if size == 0 {
-		return nil, fmt.Errorf("creating key size number")
+	var size corefoundation.TypeRef
+	if bits != 0 {
+		size = corefoundation.TypeRef(cf.NumberFromInt(bits))
+		if size == 0 {
+			return nil, fmt.Errorf("creating key size number")
+		}
+		defer cf.Release(size)
 	}
-	defer cf.Release(size)
-	key, err := createSecureEnclaveNativeKey(cf, sec, sec.AttrKeyTypeECSECPrimeRandom, size, options.AccessControl, options.AuthContext)
+	key, err := createSecureEnclaveNativeKey(cf, sec, keyType, size, options.AccessControl, options.AuthContext)
 	if err != nil {
-		if bits == 384 {
-			return nil, ecCreateError(err)
+		if bits != 256 {
+			name := "P-384"
+			if bits == 0 {
+				name = "X25519"
+			}
+			return nil, undocumentedKeyCreateError(name, err)
 		}
 		return nil, secureEnclaveCreateError(err)
 	}
 	return newSecureEnclaveECDHKey(cf, sec, key)
 }
 
-// LoadSecureEnclaveECDHKey opens an EC key from its opaque
+// LoadSecureEnclaveECDHKey opens a key-agreement key from its opaque
 // DataRepresentation on the originating device and user account. The original
 // access rules remain in effect.
 func LoadSecureEnclaveECDHKey(data []byte, options SecureEnclaveLoadOptions) (*SecureEnclaveECDHKey, error) {
@@ -102,16 +118,21 @@ func newSecureEnclaveECDHKey(cf *corefoundation.Framework, sec *security.Framewo
 	if err != nil {
 		return nil, err
 	}
-	if info.keyType != cf.CFStringToString(sec.AttrKeyTypeECSECPrimeRandom) {
-		return nil, fmt.Errorf("%w: native key type %q is not EC", ErrUnsupportedAlgorithm, info.keyType)
-	}
-	ec, err := info.ecCurve()
-	if err != nil {
-		return nil, err
-	}
-	curve := ecdh.P256()
-	if ec == elliptic.P384() {
-		curve = ecdh.P384()
+	var curve ecdh.Curve
+	switch {
+	case info.isType(cf, sec.AttrKeyTypeECSECPrimeRandom):
+		ec, err := info.ecCurve()
+		if err != nil {
+			return nil, err
+		}
+		curve = ecdh.P256()
+		if ec == elliptic.P384() {
+			curve = ecdh.P384()
+		}
+	case info.isType(cf, sec.AttrKeyTypeX25519):
+		curve = ecdh.X25519()
+	default:
+		return nil, fmt.Errorf("%w: native key type %q is not a key-agreement type", ErrUnsupportedAlgorithm, info.keyType)
 	}
 	if !nativeKey.IsOperationSupported(security.OperationKeyExchange, sec.KeyAlgorithmECDHKeyExchangeStandard) {
 		return nil, fmt.Errorf("%w: key does not support ECDH", ErrUnsupportedAlgorithm)
@@ -131,7 +152,8 @@ func (k *SecureEnclaveECDHKey) PublicKey() *ecdh.PublicKey {
 	return k.pub
 }
 
-// Curve returns ecdh.P256 or ecdh.P384, or nil for an uninitialized key.
+// Curve returns ecdh.P256, ecdh.P384 or ecdh.X25519, or nil for an
+// uninitialized key.
 func (k *SecureEnclaveECDHKey) Curve() ecdh.Curve {
 	if k == nil {
 		return nil
@@ -139,9 +161,10 @@ func (k *SecureEnclaveECDHKey) Curve() ecdh.Curve {
 	return k.curve
 }
 
-// ECDH performs ECDH in the Secure Enclave and returns the shared secret, the
-// x-coordinate of the shared point, as crypto/ecdh does. remote must be on the
-// key's curve.
+// ECDH performs ECDH in the Secure Enclave and returns the shared secret as
+// crypto/ecdh does: the x-coordinate of the shared point for NIST curves, or
+// the RFC 7748 output for X25519, where an all-zero result is an error.
+// remote must be on the key's curve.
 func (k *SecureEnclaveECDHKey) ECDH(remote *ecdh.PublicKey) ([]byte, error) {
 	if k == nil || k.pub == nil || k.curve == nil {
 		return nil, fmt.Errorf("uninitialized Secure Enclave key")
@@ -158,14 +181,21 @@ func (k *SecureEnclaveECDHKey) ECDH(remote *ecdh.PublicKey) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("ECDH with Secure Enclave key: %w", normalizeNativeError(err))
 	}
-	// The shared secret is a field element: as long as a public key coordinate.
-	if want := (len(k.pub.Bytes()) - 1) / 2; len(shared) != want {
+	want := 32 // P-256 and X25519.
+	if k.curve == ecdh.P384() {
+		want = 48
+	}
+	if len(shared) != want {
 		return nil, fmt.Errorf("unexpected %v ECDH shared secret length %d, want %d", k.curve, len(shared), want)
+	}
+	// Match crypto/ecdh, which rejects low-order X25519 peers this way.
+	if k.curve == ecdh.X25519() && subtle.ConstantTimeCompare(shared, make([]byte, len(shared))) == 1 {
+		return nil, fmt.Errorf("bad X25519 remote ECDH input: low order point")
 	}
 	return shared, nil
 }
 
-// nativePublicKey imports an uncompressed EC point as a SecKey.
+// nativePublicKey imports an uncompressed EC point or X25519 key as a SecKey.
 func (k *SecureEnclaveECDHKey) nativePublicKey(point []byte) (security.Key, error) {
 	data := k.cf.BytesToCFData(point)
 	if data == 0 {
@@ -173,7 +203,7 @@ func (k *SecureEnclaveECDHKey) nativePublicKey(point []byte) (security.Key, erro
 	}
 	defer k.cf.Release(corefoundation.TypeRef(data))
 	attrs, err := k.cf.MapToCFDictionary(map[corefoundation.TypeRef]corefoundation.TypeRef{
-		corefoundation.TypeRef(k.sec.AttrKeyType):  corefoundation.TypeRef(k.sec.AttrKeyTypeECSECPrimeRandom),
+		corefoundation.TypeRef(k.sec.AttrKeyType):  corefoundation.TypeRef(k.nativeKeyType()),
 		corefoundation.TypeRef(k.sec.AttrKeyClass): corefoundation.TypeRef(k.sec.AttrKeyClassPublic),
 	})
 	if err != nil {
@@ -194,4 +224,11 @@ func (k *SecureEnclaveECDHKey) DataRepresentation() []byte {
 		return nil
 	}
 	return bytes.Clone(k.data)
+}
+
+func (k *SecureEnclaveECDHKey) nativeKeyType() corefoundation.StringRef {
+	if k.curve == ecdh.X25519() {
+		return k.sec.AttrKeyTypeX25519
+	}
+	return k.sec.AttrKeyTypeECSECPrimeRandom
 }
