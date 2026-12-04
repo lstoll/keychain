@@ -69,6 +69,10 @@ loaded, err := keychain.LoadSecureEnclaveKey(blob, keychain.SecureEnclaveLoadOpt
 // Handle err. Both key and loaded implement crypto.Signer.
 ```
 
+`Algorithm: keychain.SecureEnclaveP384` selects P-384. Apple documents only
+P-256 for the Secure Enclave, but current hardware accepts P-384; where it does
+not, creation fails with `ErrUnsupportedAlgorithm`.
+
 The returned representation is an opaque blob, that is bound to the machine it
 was created on. It can not be used on any other hardware. This is useful for
 DPoP signing keys, where the blob can be cached alongside the respective
@@ -90,9 +94,10 @@ Encapsulation uses only the public key (`key.Encapsulator()`, a
 `LoadSecureEnclaveDecapsulationKey` restores a key from its
 `DataRepresentation`.
 
-`CreateSecureEnclaveECDHKey` makes a P-256 key-agreement key implementing
-`ecdh.KeyExchanger`, for `hpke.NewDHKEMPrivateKey`. Combined with an ML-KEM-768
-key, both halves of the MLKEM768-P256 hybrid stay in the Secure Enclave:
+`CreateSecureEnclaveECDHKey` makes a P-256 or P-384 key-agreement key
+implementing `ecdh.KeyExchanger`, for `hpke.NewDHKEMPrivateKey`. Combined with
+an ML-KEM key, both halves of the MLKEM768-P256 or MLKEM1024-P384 hybrid stay
+in the Secure Enclave:
 
 ```go
 priv, err := hpke.NewHybridPrivateKey(kemKey, ecdhKey)

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/sha256"
 	"crypto/sha512"
 	"errors"
@@ -193,6 +194,7 @@ func TestSecureEnclaveFallback(t *testing.T) {
 		want    []SecureEnclaveAlgorithm
 	}{
 		{"unavailable", SecureEnclaveKeyOptions{Algorithm: SecureEnclaveMLDSA65, AllowFallback: true}, ErrUnsupportedAlgorithm, []SecureEnclaveAlgorithm{SecureEnclaveMLDSA65, SecureEnclaveP256}},
+		{"P-384 unavailable", SecureEnclaveKeyOptions{Algorithm: SecureEnclaveP384, AllowFallback: true}, ErrUnsupportedAlgorithm, []SecureEnclaveAlgorithm{SecureEnclaveP384, SecureEnclaveP256}},
 		{"strict", SecureEnclaveKeyOptions{Algorithm: SecureEnclaveMLDSA65}, ErrUnsupportedAlgorithm, []SecureEnclaveAlgorithm{SecureEnclaveMLDSA65}},
 		{"authentication failure", SecureEnclaveKeyOptions{Algorithm: SecureEnclaveMLDSA65, AllowFallback: true}, &Error{code: ErrorCodeAuthFailed}, []SecureEnclaveAlgorithm{SecureEnclaveMLDSA65}},
 		{"invalid parameters", SecureEnclaveKeyOptions{Algorithm: SecureEnclaveMLDSA65, AllowFallback: true}, &Error{code: ErrorCodeParam}, []SecureEnclaveAlgorithm{SecureEnclaveMLDSA65}},
@@ -244,11 +246,38 @@ func TestSecureEnclaveP256Stdlib(t *testing.T) {
 	verifySecureEnclaveSignatures(t, loaded)
 }
 
+func TestSecureEnclaveP384Stdlib(t *testing.T) {
+	requireSecureEnclave(t)
+	key, err := CreateSecureEnclaveKey(SecureEnclaveKeyOptions{Algorithm: SecureEnclaveP384, AccessControl: &AccessControl{Protection: AccessibleAfterFirstUnlockThisDeviceOnly}})
+	if errors.Is(err, ErrUnsupportedAlgorithm) {
+		t.Skipf("P-384 unavailable: %v", err)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if key.Algorithm() != SecureEnclaveP384 {
+		t.Fatalf("algorithm %v", key.Algorithm())
+	}
+	if curve := key.Public().(*ecdsa.PublicKey).Curve; curve != elliptic.P384() {
+		t.Fatalf("curve %v", curve.Params().Name)
+	}
+	verifySecureEnclaveSignatures(t, key)
+	loaded, err := LoadSecureEnclaveKey(key.DataRepresentation(), SecureEnclaveLoadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Algorithm() != SecureEnclaveP384 || !key.Public().(*ecdsa.PublicKey).Equal(loaded.Public()) {
+		t.Fatal("key changed on reload")
+	}
+	verifySecureEnclaveSignatures(t, loaded)
+}
+
 func TestSecureEnclaveAlgorithmString(t *testing.T) {
 	for algorithm, want := range map[SecureEnclaveAlgorithm]string{
 		SecureEnclaveP256:          "P-256",
 		SecureEnclaveMLDSA65:       "ML-DSA-65",
 		SecureEnclaveMLDSA87:       "ML-DSA-87",
+		SecureEnclaveP384:          "P-384",
 		SecureEnclaveAlgorithm(42): "SecureEnclaveAlgorithm(42)",
 		SecureEnclaveAlgorithm(-1): "SecureEnclaveAlgorithm(-1)",
 	} {

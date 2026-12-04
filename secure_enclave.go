@@ -27,6 +27,9 @@ const (
 	SecureEnclaveMLDSA65
 	// SecureEnclaveMLDSA87 is ML-DSA-87. It requires Go 1.27 and OS support.
 	SecureEnclaveMLDSA87
+	// SecureEnclaveP384 is ECDSA over NIST P-384. Security.framework documents
+	// only P-256 for the Secure Enclave, but current hardware accepts P-384.
+	SecureEnclaveP384
 )
 
 func (a SecureEnclaveAlgorithm) String() string {
@@ -37,6 +40,8 @@ func (a SecureEnclaveAlgorithm) String() string {
 		return "ML-DSA-65"
 	case SecureEnclaveMLDSA87:
 		return "ML-DSA-87"
+	case SecureEnclaveP384:
+		return "P-384"
 	}
 	return fmt.Sprintf("SecureEnclaveAlgorithm(%d)", int(a))
 }
@@ -63,10 +68,12 @@ type SecureEnclaveKey struct {
 // Security.framework validates flag combinations and platform availability.
 type SecureEnclaveKeyOptions struct {
 	// Algorithm defaults to P-256. ML-DSA requires the Go 1.27 stdlib bridge and
-	// runtime support in Security.framework and the Secure Enclave.
+	// runtime support in Security.framework and the Secure Enclave. P-384
+	// requires Secure Enclave support.
 	Algorithm SecureEnclaveAlgorithm
-	// AllowFallback permits P-256 when the requested ML-DSA algorithm is unavailable.
-	// Check the returned key's Algorithm before choosing message/digest signing.
+	// AllowFallback permits P-256 when the requested ML-DSA or P-384 algorithm
+	// is unavailable. Check the returned key's Algorithm before choosing
+	// message/digest signing.
 	AllowFallback bool
 	// AccessControl defaults (when nil) to WhenUnlockedThisDeviceOnly with no
 	// presence requirement. If provided, a zero Protection also defaults to
@@ -99,7 +106,7 @@ func CreateSecureEnclaveKey(options SecureEnclaveKeyOptions) (*SecureEnclaveKey,
 
 func createSecureEnclaveWithFallback(options SecureEnclaveKeyOptions, create func(SecureEnclaveAlgorithm) (*SecureEnclaveKey, error)) (*SecureEnclaveKey, error) {
 	switch options.Algorithm {
-	case SecureEnclaveP256, SecureEnclaveMLDSA65, SecureEnclaveMLDSA87:
+	case SecureEnclaveP256, SecureEnclaveP384, SecureEnclaveMLDSA65, SecureEnclaveMLDSA87:
 	default:
 		return nil, fmt.Errorf("unknown Secure Enclave algorithm %v", options.Algorithm)
 	}
@@ -134,9 +141,13 @@ func createSecureEnclaveKey(options SecureEnclaveKeyOptions) (*SecureEnclaveKey,
 	var keyType corefoundation.StringRef
 	var sizeRef corefoundation.TypeRef
 	switch options.Algorithm {
-	case SecureEnclaveP256:
+	case SecureEnclaveP256, SecureEnclaveP384:
+		bits := int64(256)
+		if options.Algorithm == SecureEnclaveP384 {
+			bits = 384
+		}
 		keyType = sec.AttrKeyTypeECSECPrimeRandom
-		sizeRef = corefoundation.TypeRef(cf.NumberFromInt(256))
+		sizeRef = corefoundation.TypeRef(cf.NumberFromInt(bits))
 		if sizeRef == 0 {
 			return nil, fmt.Errorf("creating key size number")
 		}
@@ -157,12 +168,15 @@ func createSecureEnclaveKey(options SecureEnclaveKeyOptions) (*SecureEnclaveKey,
 	}
 	key, err := createSecureEnclaveNativeKey(cf, sec, keyType, sizeRef, options.AccessControl, options.AuthContext)
 	if err != nil {
+		if options.Algorithm == SecureEnclaveP384 {
+			return nil, ecCreateError(err)
+		}
 		if options.Algorithm != SecureEnclaveP256 && isUnimplemented(err) {
 			return nil, fmt.Errorf("%w: %w", ErrUnsupportedAlgorithm, normalizeNativeError(err))
 		}
 		return nil, secureEnclaveCreateError(err)
 	}
-	if options.Algorithm != SecureEnclaveP256 && !key.IsAlgorithmSupported(sec.KeyAlgorithmMLDSASignatureMessage) {
+	if (options.Algorithm == SecureEnclaveMLDSA65 || options.Algorithm == SecureEnclaveMLDSA87) && !key.IsAlgorithmSupported(sec.KeyAlgorithmMLDSASignatureMessage) {
 		return nil, fmt.Errorf("%w: key does not support ML-DSA message signing", ErrUnsupportedAlgorithm)
 	}
 	return newSecureEnclaveKey(cf, sec, key)
@@ -193,7 +207,15 @@ func newSecureEnclaveKey(cf *corefoundation.Framework, sec *security.Framework, 
 	isMLDSA := sec.AttrKeyTypeMLDSA != 0 && keyType == cf.CFStringToString(sec.AttrKeyTypeMLDSA)
 	switch {
 	case keyType == cf.CFStringToString(sec.AttrKeyTypeECSECPrimeRandom):
-		pub, err = ecdsa.ParseUncompressedPublicKey(elliptic.P256(), pubData)
+		var curve elliptic.Curve
+		curve, err = info.ecCurve()
+		if err != nil {
+			return nil, err
+		}
+		if curve == elliptic.P384() {
+			algorithm = SecureEnclaveP384
+		}
+		pub, err = ecdsa.ParseUncompressedPublicKey(curve, pubData)
 	case isMLDSA:
 		switch size := info.size; size {
 		case 65:
@@ -227,7 +249,7 @@ func (k *SecureEnclaveKey) DataRepresentation() []byte {
 	return bytes.Clone(k.data)
 }
 
-// Public returns an ECDSA P-256 or immutable stdlib ML-DSA public key.
+// Public returns an ECDSA P-256 or P-384, or immutable stdlib ML-DSA, public key.
 func (k *SecureEnclaveKey) Public() crypto.PublicKey {
 	if k == nil || k.pub == nil {
 		return nil
@@ -244,7 +266,7 @@ func (k *SecureEnclaveKey) Public() crypto.PublicKey {
 	return k.pub
 }
 
-// Sign signs a SHA-256, SHA-384, or SHA-512 digest with P-256 and returns an
+// Sign signs a SHA-256, SHA-384, or SHA-512 digest with P-256 or P-384 and returns an
 // ASN.1 DER ECDSA signature. Options must name the hash and the digest must
 // have the corresponding length.
 //
@@ -354,6 +376,18 @@ func isUnimplemented(err error) bool {
 	return errors.As(err, &nativeError) && nativeError.Domain == "NSOSStatusErrorDomain" && nativeError.Code == int64(security.ErrSecUnimplemented)
 }
 
+// ecCreateError maps a P-384 creation failure. Secure Enclaves without the
+// curve reject the request with errSecParam (P-521 does on current hardware),
+// and the rest of the request matches the supported P-256 one.
+func ecCreateError(err error) error {
+	var nativeError *security.NativeError
+	if errors.As(err, &nativeError) && nativeError.Domain == "NSOSStatusErrorDomain" &&
+		(nativeError.Code == int64(security.ErrSecParam) || nativeError.Code == int64(security.ErrSecUnimplemented)) {
+		return fmt.Errorf("%w: P-384: %w", ErrUnsupportedAlgorithm, normalizeNativeError(err))
+	}
+	return secureEnclaveCreateError(err)
+}
+
 func secureEnclaveCreateError(err error) error {
 	return fmt.Errorf("creating Secure Enclave key: %w", normalizeNativeError(err))
 }
@@ -410,6 +444,18 @@ type secureEnclaveKeyInfo struct {
 func (i secureEnclaveKeyInfo) isMLKEM(cf *corefoundation.Framework, sec *security.Framework) bool {
 	// kSecAttrKeyTypeMLKEM is an optional private symbol, absent on older OSes.
 	return sec.AttrKeyTypeMLKEM != 0 && i.keyType == cf.CFStringToString(sec.AttrKeyTypeMLKEM)
+}
+
+// ecCurve returns the curve of an EC key, from its size or, when that is
+// absent, its uncompressed public point length.
+func (i secureEnclaveKeyInfo) ecCurve() (elliptic.Curve, error) {
+	switch {
+	case i.size == 256 || (i.size == 0 && len(i.pub) == 65):
+		return elliptic.P256(), nil
+	case i.size == 384 || (i.size == 0 && len(i.pub) == 97):
+		return elliptic.P384(), nil
+	}
+	return nil, fmt.Errorf("%w: EC key size %d", ErrUnsupportedAlgorithm, i.size)
 }
 
 func inspectSecureEnclaveKey(cf *corefoundation.Framework, sec *security.Framework, nativeKey security.Key) (secureEnclaveKeyInfo, error) {
