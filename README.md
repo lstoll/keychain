@@ -2,12 +2,12 @@
 [![Go Reference](https://pkg.go.dev/badge/lds.li/keychain.svg)](https://pkg.go.dev/lds.li/keychain?GOOS=darwin)
 
 Go access to the macOS Keychain and Secure Enclave, using
-[purego](https://github.com/ebitengine/purego) to support easy using in
-cross-compiled binaries.
+[purego](https://github.com/ebitengine/purego) so cross-compiled binaries work
+without cgo.
 
 ## Passwords
 
-`PasswordStore` stores passwords under a service:
+`PasswordStore` stores passwords under a service name:
 
 ```go
 store, err := keychain.NewPasswordStore(keychain.PasswordStoreOptions{
@@ -20,22 +20,22 @@ password, err := store.Get("alice")
 // Handle err.
 ```
 
-By default it uses the file-backed keychain, which works from ad-hoc binaries.
-Changing the binary will cause a user prompt to grant permissions, unless the
-binary is signed with a valid ID. Use `Backend: keychain.BackendDataProtection`
-for protection classes, authentication constraints, access groups, or iCloud
-synchronization. This will require the binaries to be signed by a valid
-developer ID.
+By default it uses the file-backed keychain, which works from ad-hoc signed
+binaries. Rebuilding the binary will trigger a user prompt to grant access
+unless the binary is signed with a Developer ID. Use
+`Backend: keychain.BackendDataProtection` if you need protection classes,
+authentication constraints, access groups, or iCloud sync. This requires
+signing the binary with a Developer ID.
 
 ## Cache
 
-`Cache` stores replaceable secrets, such as OAuth2 tokens, in the file keychain.
-By default, it records `BinaryIdentity()` with each entry. When the identity
-changes, it deletes the stale entry without reading its secret and reports a
-miss, avoiding the usual access prompt after a rebuild.
+`Cache` stores replaceable secrets, such as OAuth2 tokens, in the file-backed
+keychain. By default, it records `BinaryIdentity()` with each entry. When the
+binary changes, `Cache` deletes the stale entry without reading its secret and
+reports a miss, avoiding the usual keychain access prompt after a rebuild.
 
-Use a dedicated service, `Cache` treats every item in the service as a cache
-entry.
+Use a dedicated service name, as `Cache` treats every item under that service
+as a cache entry.
 
 ```go
 c, err := keychain.NewCache(keychain.CacheOptions{Service: "com.example.mytool.cache"})
@@ -51,7 +51,12 @@ if !ok {
 
 ## Secure Enclave keys
 
-Create a signing key without adding a keychain item:
+Secure Enclave keys are created without adding a keychain item. Instead,
+`DataRepresentation()` returns an opaque blob bound to the machine it was
+created on. It cannot be used on any other hardware, which makes it a good fit
+for things like DPoP signing keys cached alongside an access or refresh token.
+
+### Signing
 
 ```go
 key, err := keychain.CreateSecureEnclaveKey(keychain.SecureEnclaveKeyOptions{
@@ -67,12 +72,12 @@ loaded, err := keychain.LoadSecureEnclaveKey(blob, keychain.SecureEnclaveLoadOpt
 // Handle err. Both key and loaded implement crypto.Signer.
 ```
 
-`Algorithm` is required, and there is no automatic fallback. ML-DSA-65 and
-ML-DSA-87 need Go 1.27 and macOS Tahoe (26) or later; `keychain.SecureEnclaveP384`
-is the interim choice where they are unavailable. Apple documents only P-256
-for the Secure Enclave, but current hardware also supports P-384 and Ed25519.
-An unavailable algorithm fails with an error wrapping `ErrUnsupportedAlgorithm`,
-so callers can pick another one explicitly:
+`Algorithm` is required and there is no automatic fallback. ML-DSA-65 and
+ML-DSA-87 need Go 1.27 and macOS Tahoe (26) or later, with
+`keychain.SecureEnclaveP384` as the interim choice where they are unavailable.
+Apple only documents P-256 for the Secure Enclave, though current hardware also
+supports P-384 and Ed25519. If an algorithm isn't available, creation fails with
+an error wrapping `ErrUnsupportedAlgorithm` so you can fall back explicitly:
 
 ```go
 key, err := keychain.CreateSecureEnclaveKey(keychain.SecureEnclaveKeyOptions{Algorithm: keychain.SecureEnclaveMLDSA65})
@@ -81,18 +86,15 @@ if errors.Is(err, keychain.ErrUnsupportedAlgorithm) {
 }
 ```
 
-`SecureEnclaveP256` and `SecureEnclaveEd25519` are deprecated: the NSA advisory
-of December 2026 suggests 256-bit elliptic curves, including Curve25519, may be
-significantly weaker than expected. They remain for hardware without the
-alternatives.
+`SecureEnclaveP256` and `SecureEnclaveEd25519` are deprecated: the December 2026
+NSA advisory suggests 256-bit elliptic curves, including Curve25519, may be
+significantly weaker than expected. They remain available for hardware that
+doesn't support the alternatives.
 
-The returned representation is an opaque blob, that is bound to the machine it
-was created on. It can not be used on any other hardware. This is useful for
-DPoP signing keys, where the blob can be cached alongside the respective
-access/refresh token.
+### Key encapsulation and ECDH
 
-ML-KEM-768 and ML-KEM-1024 decapsulation keys are also supported on macOS Tahoe
-(26) and later. They implement `crypto.Decapsulator`, so they work with
+ML-KEM-768 and ML-KEM-1024 decapsulation keys are supported on macOS Tahoe (26)
+and later. They implement `crypto.Decapsulator` and work directly with
 `crypto/hpke`:
 
 ```go
@@ -104,26 +106,27 @@ priv, err := hpke.NewMLKEMPrivateKey(key)
 // Handle err. Senders encrypt to priv.PublicKey(); hpke.Open decapsulates in the Secure Enclave.
 ```
 
-Encapsulation uses only the public key (`key.Encapsulator()`, a
-`crypto/mlkem` key), so it does not need the Secure Enclave.
-`LoadSecureEnclaveDecapsulationKey` restores a key from its
-`DataRepresentation`.
+Encapsulation only needs the public key (`key.Encapsulator()`, a `crypto/mlkem`
+key), so it runs in software without touching the Secure Enclave. Use
+`LoadSecureEnclaveDecapsulationKey` to restore a key from its
+`DataRepresentation()`.
 
-`CreateSecureEnclaveECDHKey` makes a P-384, P-256 or X25519 key-agreement key
-implementing `ecdh.KeyExchanger`, for `hpke.NewDHKEMPrivateKey`; the curve is
-required. Combined with an ML-KEM key, both halves of the MLKEM1024-P384,
-MLKEM768-P256 or MLKEM768-X25519 (X-Wing) hybrid stay in the Secure Enclave.
-P-256 and X25519 are deprecated on their own, but remain appropriate as the
-classical half of a hybrid, whose security rests on ML-KEM:
+`CreateSecureEnclaveECDHKey` creates a P-384, P-256, or X25519 key-agreement
+key implementing `ecdh.KeyExchanger` for `hpke.NewDHKEMPrivateKey` (the curve
+is required). Paired with an ML-KEM key, both halves of an MLKEM1024-P384,
+MLKEM768-P256, or MLKEM768-X25519 (X-Wing) hybrid stay in the Secure Enclave:
 
 ```go
 priv, err := hpke.NewHybridPrivateKey(kemKey, ecdhKey)
 ```
 
+P-256 and X25519 are deprecated on their own, but they are still fine as the
+classical half of a hybrid since the hybrid's security rests on ML-KEM.
+
 ## Identities
 
-`ListIdentities` and `GetIdentity` find existing certificate/private-key pairs,
-including CryptoTokenKit identities. `Identity.Signer` returns a
-`crypto.Signer`, `Identity.CertificateChain` builds a chain with SecTrust.
-`sc_auth create-ctk-identity` can be used to create hardware-backed identities.
-
+`ListIdentities` and `GetIdentity` find existing certificate and private-key
+pairs, including CryptoTokenKit identities. `Identity.Signer` returns a
+`crypto.Signer`, and `Identity.CertificateChain` builds a certificate chain
+with SecTrust. You can use `sc_auth create-ctk-identity` to create
+hardware-backed identities.
