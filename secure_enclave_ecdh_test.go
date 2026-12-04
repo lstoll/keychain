@@ -14,7 +14,7 @@ import (
 
 func TestSecureEnclaveECDHKeyValidation(t *testing.T) {
 	var zero *SecureEnclaveECDHKey
-	if zero.PublicKey() != nil || zero.DataRepresentation() != nil || zero.Curve() != ecdh.P256() {
+	if zero.PublicKey() != nil || zero.DataRepresentation() != nil || zero.Curve() != nil {
 		t.Fatal("nil key returned values")
 	}
 	peer, err := ecdh.P256().GenerateKey(rand.Reader)
@@ -30,6 +30,64 @@ func TestSecureEnclaveECDHKeyValidation(t *testing.T) {
 	if _, err := LoadSecureEnclaveECDHKey(nil, SecureEnclaveLoadOptions{}); err == nil {
 		t.Fatal("accepted empty representation")
 	}
+	for _, curve := range []ecdh.Curve{ecdh.X25519(), ecdh.P521()} {
+		if _, err := CreateSecureEnclaveECDHKey(SecureEnclaveECDHKeyOptions{Curve: curve}); err == nil {
+			t.Fatalf("accepted curve %v", curve)
+		}
+	}
+}
+
+func TestSecureEnclaveECDHP384(t *testing.T) {
+	requireSecureEnclave(t)
+	key, err := CreateSecureEnclaveECDHKey(SecureEnclaveECDHKeyOptions{
+		Curve:         ecdh.P384(),
+		AccessControl: &AccessControl{Protection: AccessibleAfterFirstUnlockThisDeviceOnly},
+	})
+	if errors.Is(err, ErrUnsupportedAlgorithm) {
+		t.Skipf("P-384 unavailable: %v", err)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if key.Curve() != ecdh.P384() {
+		t.Fatalf("curve %v", key.Curve())
+	}
+	verifyEnclaveECDH(t, key)
+	p256, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := key.ECDH(p256.PublicKey()); err == nil {
+		t.Fatal("accepted P-256 peer for P-384 key")
+	}
+	loaded, err := LoadSecureEnclaveECDHKey(key.DataRepresentation(), SecureEnclaveLoadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Curve() != ecdh.P384() || !loaded.PublicKey().Equal(key.PublicKey()) {
+		t.Fatal("key changed on reload")
+	}
+	verifyEnclaveECDH(t, loaded)
+
+	// MLKEM1024-P384 with both halves in hardware.
+	kem, err := CreateSecureEnclaveDecapsulationKey(SecureEnclaveKEMKeyOptions{
+		Algorithm:     SecureEnclaveMLKEM1024,
+		AccessControl: &AccessControl{Protection: AccessibleAfterFirstUnlockThisDeviceOnly},
+	})
+	if errors.Is(err, ErrUnsupportedAlgorithm) {
+		t.Skipf("ML-KEM unavailable: %v", err)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	private, err := hpke.NewHybridPrivateKey(kem, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if private.KEM().ID() != hpke.MLKEM1024P384().ID() {
+		t.Fatalf("KEM %#x", private.KEM().ID())
+	}
+	hpkeRoundTrip(t, private)
 }
 
 func TestSecureEnclaveECDH(t *testing.T) {
@@ -90,7 +148,7 @@ func TestSecureEnclaveECDH(t *testing.T) {
 func verifyEnclaveECDH(t *testing.T, key *SecureEnclaveECDHKey) {
 	t.Helper()
 	// The Secure Enclave and crypto/ecdh agree on the shared secret.
-	peer, err := ecdh.P256().GenerateKey(rand.Reader)
+	peer, err := key.Curve().GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +168,7 @@ func verifyEnclaveECDH(t *testing.T, key *SecureEnclaveECDHKey) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if private.KEM().ID() != hpke.DHKEM(ecdh.P256()).ID() {
+	if private.KEM().ID() != hpke.DHKEM(key.Curve()).ID() {
 		t.Fatalf("KEM %#x", private.KEM().ID())
 	}
 	hpkeRoundTrip(t, private)
