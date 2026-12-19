@@ -130,3 +130,16 @@ pairs, including CryptoTokenKit identities. `Identity.Signer` returns a
 `crypto.Signer`, and `Identity.CertificateChain` builds a certificate chain
 with SecTrust. You can use `sc_auth create-ctk-identity` to create
 hardware-backed identities.
+
+## Experimental cgo bindings
+
+Go 1.28 has an experimental way to call C without a C toolchain
+([golang/go#81450](https://github.com/golang/go/issues/81450)). Building with
+it replaces purego with `//cgo:` binding pragmas:
+
+```sh
+GOEXPERIMENT=cgobindings CGO_ENABLED=bindings go build ./...
+```
+
+`CGO_ENABLED=1` with `GOEXPERIMENT=cgobindings` also selects the bindings.
+Builds without the experiment, including older Go releases, keep using purego.

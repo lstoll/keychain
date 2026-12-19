@@ -17,9 +17,7 @@ import (
 	"math/big"
 	"testing"
 	"time"
-	"unsafe"
 
-	"github.com/ebitengine/purego"
 	"lds.li/keychain/internal/corefoundation"
 	"lds.li/keychain/internal/security"
 )
@@ -216,14 +214,7 @@ func addItem(t *testing.T, cf *corefoundation.Framework, sec *security.Framework
 // keychain with SecItemImport and deletes it during cleanup.
 func importFileKeychainKey(t *testing.T, cf *corefoundation.Framework, sec *security.Framework, pemData []byte) {
 	t.Helper()
-	h, err := purego.Dlopen("/System/Library/Frameworks/Security.framework/Security", purego.RTLD_LAZY|purego.RTLD_GLOBAL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var copyDefault func(keychain *uintptr) security.OSStatus
-	var itemImport func(data corefoundation.DataRef, name corefoundation.StringRef, format, itemType *uint32, flags uint32, keyParams unsafe.Pointer, keychain uintptr, out *corefoundation.ArrayRef) security.OSStatus
-	purego.RegisterLibFunc(&copyDefault, h, "SecKeychainCopyDefault")
-	purego.RegisterLibFunc(&itemImport, h, "SecItemImport")
+	copyDefault, itemImport := sec.KeychainCopyDefault, sec.ItemImport
 
 	var keychain uintptr
 	if err := newError(sec, copyDefault(&keychain)); err != nil {

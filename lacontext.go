@@ -6,10 +6,7 @@ import (
 	"fmt"
 	"runtime"
 	"sync"
-	"unsafe"
 
-	"github.com/ebitengine/purego"
-	"github.com/ebitengine/purego/objc"
 	"lds.li/keychain/internal/corefoundation"
 )
 
@@ -37,47 +34,40 @@ const (
 //
 // https://developer.apple.com/documentation/localauthentication/lacontext
 type AuthContext struct {
-	id    objc.ID
+	id    objcID
 	owner *authContextState
 }
 
 type authContextState struct {
-	id      objc.ID
+	id      objcID
 	cleanup runtime.Cleanup
 }
 
 var (
-	selAlloc            = objc.RegisterName("alloc")
-	selInit             = objc.RegisterName("init")
-	selSetReason        = objc.RegisterName("setLocalizedReason:")
-	selSetTouchIDReuse  = objc.RegisterName("setTouchIDAuthenticationAllowableReuseDuration:")
-	selEvaluatePolicy   = objc.RegisterName("evaluatePolicy:localizedReason:reply:")
-	selCode             = objc.RegisterName("code")
-	selLocalizedDesc    = objc.RegisterName("localizedDescription")
-	selUTF8String       = objc.RegisterName("UTF8String")
 	laOnce              sync.Once
 	laErr               error
-	laClass             objc.Class
 	maxTouchIDReuseSecs float64
 )
 
+// The Objective-C calls are implemented once with purego and once with the
+// experimental cgo bindings (GOEXPERIMENT=cgobindings); see
+// lacontext_purego_darwin.go and lacontext_cgobindings_darwin.go. Each
+// provides objcID and:
+//
+//	loadLocalAuthentication() (maxTouchIDReuse float64, err error)
+//	laContextAlloc() objcID
+//	objcInit(id objcID) objcID
+//	objcRelease(id objcID)
+//	laSetLocalizedReason(id objcID, reason corefoundation.StringRef)
+//	laSetTouchIDReuseDuration(id objcID, seconds float64)
+//	laEvaluatePolicy(id objcID, policy int64, reason corefoundation.StringRef, reply func(success uint8, nsErr objcID)) (release func())
+//	nsErrorCode(nsErr objcID) int64
+//	nsErrorDescription(nsErr objcID) string
+
 func initLocalAuthentication() error {
 	laOnce.Do(func() {
-		handle, err := purego.Dlopen("/System/Library/Frameworks/LocalAuthentication.framework/LocalAuthentication", purego.RTLD_LAZY|purego.RTLD_GLOBAL)
-		if err != nil {
-			laErr = err
-			return
-		}
-		laClass = objc.GetClass("LAContext")
-		if laClass == 0 {
-			laErr = fmt.Errorf("LAContext class not found")
-			return
-		}
-		ptr, err := purego.Dlsym(handle, "LATouchIDAuthenticationMaximumAllowableReuseDuration")
-		if err == nil && ptr != 0 {
-			maxTouchIDReuseSecs = *tPtr[float64](ptr)
-		}
-		if maxTouchIDReuseSecs == 0 {
+		maxTouchIDReuseSecs, laErr = loadLocalAuthentication()
+		if laErr == nil && maxTouchIDReuseSecs == 0 {
 			maxTouchIDReuseSecs = 300 // documented maximum: 5 minutes
 		}
 	})
@@ -90,16 +80,16 @@ func NewAuthContext() (*AuthContext, error) {
 	if err := initLocalAuthentication(); err != nil {
 		return nil, err
 	}
-	id := objc.ID(laClass).Send(selAlloc)
+	id := laContextAlloc()
 	if id == 0 {
 		return nil, fmt.Errorf("LAContext alloc failed")
 	}
-	id = id.Send(selInit)
+	id = objcInit(id)
 	if id == 0 {
 		return nil, fmt.Errorf("LAContext init failed")
 	}
 	owner := &authContextState{id: id}
-	owner.cleanup = runtime.AddCleanup(owner, func(id objc.ID) { id.Send(objc.RegisterName("release")) }, id)
+	owner.cleanup = runtime.AddCleanup(owner, objcRelease, id)
 	return &AuthContext{id: id, owner: owner}, nil
 }
 
@@ -118,7 +108,7 @@ func (c *AuthContext) SetLocalizedReason(reason string) error {
 		return err
 	}
 	defer cf.Release(corefoundation.TypeRef(s))
-	objc.Send[objc.ID](c.id, selSetReason, objc.ID(s))
+	laSetLocalizedReason(c.id, s)
 	return nil
 }
 
@@ -129,7 +119,7 @@ func (c *AuthContext) SetTouchIDReuseDuration(seconds float64) error {
 	if c == nil || c.id == 0 {
 		return fmt.Errorf("nil AuthContext")
 	}
-	objc.Send[struct{}](c.id, selSetTouchIDReuse, seconds)
+	laSetTouchIDReuseDuration(c.id, seconds)
 	return nil
 }
 
@@ -172,29 +162,25 @@ func (c *AuthContext) EvaluatePolicy(policy AuthPolicy, reason string) error {
 	defer cf.Release(corefoundation.TypeRef(s))
 
 	done := make(chan error, 1)
-	block := objc.NewBlock(func(_ objc.Block, success uint8, nsErr objc.ID) {
+	release := laEvaluatePolicy(c.id, int64(policy), s, func(success uint8, nsErr objcID) {
 		if success != 0 {
 			done <- nil
 			return
 		}
 		done <- laReplyError(nsErr)
 	})
-	defer block.Release()
-
-	objc.Send[struct{}](c.id, selEvaluatePolicy, int64(policy), objc.ID(s), block)
+	defer release()
 	return <-done
 }
 
-func laReplyError(nsErr objc.ID) error {
+func laReplyError(nsErr objcID) error {
 	if nsErr == 0 {
 		return &Error{code: ErrorCodeAuthFailed, message: "LocalAuthentication failed"}
 	}
-	code := objc.Send[int64](nsErr, selCode)
+	code := nsErrorCode(nsErr)
 	msg := "LocalAuthentication failed"
-	if desc := objc.Send[objc.ID](nsErr, selLocalizedDesc); desc != 0 {
-		if utf8 := objc.Send[string](desc, selUTF8String); utf8 != "" {
-			msg = utf8
-		}
+	if desc := nsErrorDescription(nsErr); desc != "" {
+		msg = desc
 	}
 	errCode := ErrorCodeUnknown
 	switch code {
@@ -207,7 +193,3 @@ func laReplyError(nsErr objc.ID) error {
 	}
 	return &Error{code: errCode, message: msg, domain: "com.apple.LocalAuthentication", status: code}
 }
-
-// tPtr converts a symbol address to a typed pointer without a uintptr to
-// unsafe.Pointer conversion that vet flags.
-func tPtr[T any](v uintptr) *T { return *(**T)(unsafe.Pointer(&v)) }
