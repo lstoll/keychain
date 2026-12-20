@@ -3,6 +3,7 @@
 package keychain
 
 import (
+	"errors"
 	"runtime"
 	"testing"
 )
@@ -15,6 +16,28 @@ func TestEvaluatePolicyRequiresReason(t *testing.T) {
 	if err := ctx.EvaluatePolicy(AuthPolicyDeviceOwnerAuthentication, ""); err == nil {
 		t.Fatal("expected error for empty reason")
 	}
+}
+
+// TestEvaluatePolicyNotInteractive exercises the reply block without a prompt:
+// with interaction disallowed, evaluation fails with LAErrorNotInteractive.
+func TestEvaluatePolicyNotInteractive(t *testing.T) {
+	ctx, err := NewAuthContext()
+	if err != nil {
+		t.Fatal(err)
+	}
+	laSetInteractionNotAllowed(ctx.id, true)
+	for range 3 {
+		err = ctx.EvaluatePolicy(AuthPolicyDeviceOwnerAuthentication, "keychain non-interactive test")
+		var kerr *Error
+		if !errors.As(err, &kerr) || kerr.Code() != ErrorCodeInteractionNotAllowed {
+			t.Fatalf("expected interaction not allowed error, got %v", err)
+		}
+		if kerr.Error() == "" {
+			t.Fatal("expected an error description")
+		}
+	}
+	t.Logf("reply error: %v", err)
+	runtime.KeepAlive(ctx)
 }
 
 func TestEvaluatePolicyDeviceOwnerAuthentication(t *testing.T) {

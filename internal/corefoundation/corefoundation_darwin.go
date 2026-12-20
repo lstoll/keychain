@@ -4,11 +4,10 @@ package corefoundation
 
 import (
 	"fmt"
+	"structs"
 	"sync"
 	"unicode/utf8"
 	"unsafe"
-
-	"github.com/ebitengine/purego"
 )
 
 type (
@@ -26,6 +25,7 @@ type (
 	ErrorRef                 TypeRef
 	TypeID                   uint64
 	Range                    struct {
+		_        structs.HostLayout
 		Location Index
 		Length   Index
 	}
@@ -86,166 +86,7 @@ var (
 )
 
 func Get() (*Framework, error) {
-	frameworkOnce.Do(func() {
-		handle, err := dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", purego.RTLD_LAZY|purego.RTLD_GLOBAL)
-		if err != nil {
-			frameworkErr = err
-			return
-		}
-
-		c := &Framework{}
-
-		// Constants
-		if kCFBooleanTrue, err := constsym(handle, "kCFBooleanTrue"); err == nil {
-			c.BooleanTrue = BooleanRef(kCFBooleanTrue)
-		} else {
-			frameworkErr = err
-			return
-		}
-		if kCFBooleanFalse, err := constsym(handle, "kCFBooleanFalse"); err == nil {
-			c.BooleanFalse = BooleanRef(kCFBooleanFalse)
-		} else {
-			frameworkErr = err
-			return
-		}
-		if kCFTypeDictionaryKeyCallBacks, err := purego.Dlsym(handle, "kCFTypeDictionaryKeyCallBacks"); err == nil {
-			c.TypeDictionaryKeyCallBacks = kCFTypeDictionaryKeyCallBacks
-		} else {
-			frameworkErr = err
-			return
-		}
-		if kCFTypeDictionaryValueCallBacks, err := purego.Dlsym(handle, "kCFTypeDictionaryValueCallBacks"); err == nil {
-			c.TypeDictionaryValueCallBacks = kCFTypeDictionaryValueCallBacks
-		} else {
-			frameworkErr = err
-			return
-		}
-		c.StringEncodingUTF8 = 0x08000100
-		c.NumberIntType = 9
-
-		// Functions
-		if c.NumberCreate, err = registerFunc[func(AllocatorRef, NumberType, unsafe.Pointer) NumberRef](handle, "CFNumberCreate"); err != nil {
-			frameworkErr = err
-			return
-		}
-		if c.Release, err = registerFunc[func(cf TypeRef)](handle, "CFRelease"); err != nil {
-			frameworkErr = err
-			return
-		}
-		if c.Retain, err = registerFunc[func(cf TypeRef) TypeRef](handle, "CFRetain"); err != nil {
-			frameworkErr = err
-			return
-		}
-		if c.DictionaryCreate, err = registerFunc[func(allocator AllocatorRef, keys *unsafe.Pointer, values *unsafe.Pointer, numValues Index, keyCallBacks *DictionaryKeyCallBacks, valueCallBacks *DictionaryValueCallBacks) DictionaryRef](handle, "CFDictionaryCreate"); err != nil {
-			frameworkErr = err
-			return
-		}
-		if c.StringCreateWithBytes, err = registerFunc[func(alloc AllocatorRef, bytes *byte, numBytes Index, encoding StringEncoding, externalRepresentation bool) StringRef](handle, "CFStringCreateWithBytes"); err != nil {
-			frameworkErr = err
-			return
-		}
-		if c.StringGetBytes, err = registerFunc[func(s StringRef, range_ Range, encoding StringEncoding, lossByte byte, external bool, buffer *byte, maxBufLen Index, usedBufLen *Index) Index](handle, "CFStringGetBytes"); err != nil {
-			frameworkErr = err
-			return
-		}
-		if c.ArrayGetCount, err = registerFunc[func(a ArrayRef) Index](handle, "CFArrayGetCount"); err != nil {
-			frameworkErr = err
-			return
-		}
-		if c.ArrayGetValues, err = registerFunc[func(a ArrayRef, rnge Range, res *unsafe.Pointer)](handle, "CFArrayGetValues"); err != nil {
-			frameworkErr = err
-			return
-		}
-		if c.StringGetCString, err = registerFunc[func(s StringRef, buffer []byte, bufferSize Index, encoding StringEncoding) bool](handle, "CFStringGetCString"); err != nil {
-			frameworkErr = err
-			return
-		}
-		if c.StringGetLength, err = registerFunc[func(theString StringRef) Index](handle, "CFStringGetLength"); err != nil {
-			frameworkErr = err
-			return
-		}
-		if c.StringGetMaximumSizeForEncoding, err = registerFunc[func(numChars Index, encoding StringEncoding) Index](handle, "CFStringGetMaximumSizeForEncoding"); err != nil {
-			frameworkErr = err
-			return
-		}
-		if c.DataCreate, err = registerFunc[func(allocator AllocatorRef, bytes *byte, length Index) DataRef](handle, "CFDataCreate"); err != nil {
-			frameworkErr = err
-			return
-		}
-		if c.DataGetLength, err = registerFunc[func(theData DataRef) Index](handle, "CFDataGetLength"); err != nil {
-			frameworkErr = err
-			return
-		}
-		if c.DataGetBytePtr, err = registerFunc[func(theData DataRef) *byte](handle, "CFDataGetBytePtr"); err != nil {
-			frameworkErr = err
-			return
-		}
-		if c.DataGetBytes, err = registerFunc[func(theData DataRef, range_ Range, buffer *byte)](handle, "CFDataGetBytes"); err != nil {
-			frameworkErr = err
-			return
-		}
-		if c.DictionaryGetCount, err = registerFunc[func(theDict DictionaryRef) Index](handle, "CFDictionaryGetCount"); err != nil {
-			frameworkErr = err
-			return
-		}
-		if c.DictionaryGetKeysAndValues, err = registerFunc[func(theDict DictionaryRef, keys *unsafe.Pointer, values *unsafe.Pointer)](handle, "CFDictionaryGetKeysAndValues"); err != nil {
-			frameworkErr = err
-			return
-		}
-		if c.DictionaryGetValue, err = registerFunc[func(theDict DictionaryRef, key TypeRef) TypeRef](handle, "CFDictionaryGetValue"); err != nil {
-			frameworkErr = err
-			return
-		}
-		if c.GetTypeID, err = registerFunc[func(cf TypeRef) TypeID](handle, "CFGetTypeID"); err != nil {
-			frameworkErr = err
-			return
-		}
-		if c.StringGetTypeID, err = registerFunc[func() TypeID](handle, "CFStringGetTypeID"); err != nil {
-			frameworkErr = err
-			return
-		}
-		if c.DataGetTypeID, err = registerFunc[func() TypeID](handle, "CFDataGetTypeID"); err != nil {
-			frameworkErr = err
-			return
-		}
-		if c.NumberGetTypeID, err = registerFunc[func() TypeID](handle, "CFNumberGetTypeID"); err != nil {
-			frameworkErr = err
-			return
-		}
-		if c.ArrayGetTypeID, err = registerFunc[func() TypeID](handle, "CFArrayGetTypeID"); err != nil {
-			frameworkErr = err
-			return
-		}
-		if c.NumberGetValue, err = registerFunc[func(number NumberRef, theType NumberType, valuePtr unsafe.Pointer) bool](handle, "CFNumberGetValue"); err != nil {
-			frameworkErr = err
-			return
-		}
-		if kCFTypeArrayCallBacks, err := purego.Dlsym(handle, "kCFTypeArrayCallBacks"); err == nil {
-			c.TypeArrayCallBacks = kCFTypeArrayCallBacks
-		} else {
-			frameworkErr = err
-			return
-		}
-		if c.ArrayCreate, err = registerFunc[func(allocator AllocatorRef, values *unsafe.Pointer, numValues Index, callBacks uintptr) ArrayRef](handle, "CFArrayCreate"); err != nil {
-			frameworkErr = err
-			return
-		}
-		if c.ErrorCopyDescription, err = registerFunc[func(err ErrorRef) StringRef](handle, "CFErrorCopyDescription"); err != nil {
-			frameworkErr = err
-			return
-		}
-		if c.ErrorGetDomain, err = registerFunc[func(err ErrorRef) StringRef](handle, "CFErrorGetDomain"); err != nil {
-			frameworkErr = err
-			return
-		}
-		if c.ErrorGetCode, err = registerFunc[func(err ErrorRef) Index](handle, "CFErrorGetCode"); err != nil {
-			frameworkErr = err
-			return
-		}
-
-		framework = c
-	})
-
+	frameworkOnce.Do(func() { framework, frameworkErr = load() })
 	return framework, frameworkErr
 }
 
@@ -417,3 +258,8 @@ func (c *Framework) Int64FromNumber(number NumberRef) (int64, bool) {
 	}
 	return value, true
 }
+
+func pointerToPointer[T any](v uintptr) *T { return *(**T)(unsafe.Pointer(&v)) }
+
+// Ptr returns the reference as an unsafe.Pointer.
+func (c TypeRef) Ptr() unsafe.Pointer { return *(*unsafe.Pointer)(unsafe.Pointer(&c)) }
